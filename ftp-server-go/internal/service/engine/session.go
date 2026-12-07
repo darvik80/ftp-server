@@ -2,6 +2,8 @@ package engine
 
 import (
 	"net"
+	"path"
+	"strings"
 )
 
 type AuthState int
@@ -39,10 +41,10 @@ type Session struct {
 
 	Auth     AuthState
 	User     string
-	Home     string // абсолютный корень пользователя, уже проверенный
+	Home     string // подкаталог учётки внутри корня filesystem; пустой — общий корень
 	CanWrite bool
 
-	Dir  string // относительный каталог внутри Home
+	Dir  string // текущий каталог в FTP-представлении: путь от корня сессии, всегда нормализованный
 	Repr Representation
 
 	Data       *DataEndpoint    // последний PORT или PASV
@@ -50,6 +52,24 @@ type Session struct {
 	RenameFrom string           // путь после RNFR, пока не пришёл RNTO
 
 	LastCommand string
+}
+
+// resolve превращает аргумент команды в FTP-путь: абсолютный отсчитывается от
+// корня сессии, относительный — от текущего каталога (RFC 959, приложение II).
+// Побег за корень гасится формой пути: Dir всегда нормализован и абсолютен, а
+// path.Clean для «/..» даёт «/», ничего над корнем не существует.
+func (s *Session) resolve(arg string) string {
+	if !strings.HasPrefix(arg, "/") {
+		arg = s.Dir + "/" + arg
+	}
+	return path.Clean(arg)
+}
+
+// realPath переводит FTP-видимый путь в аргумент filesystem: клиент сидит в
+// Home, наружу уходит Home + путь. Пустой Home — видимость совпадает с корнем
+// файловой системы.
+func (s *Session) realPath(ftpPath string) string {
+	return path.Join(s.Home, ftpPath)
 }
 
 // setListener закрывает предыдущий пассивный сокет: PORT после PASV (и второй

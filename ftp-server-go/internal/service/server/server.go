@@ -138,8 +138,10 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 				s.logC.Info("ftp: client closed the connection")
 			case ctx.Err() != nil:
 				s.logC.Info("ftp: session interrupted by shutdown")
+				_ = s.reply(c, s.engine.CloseSession(sess, engine.CloseShutdown))
 			case errors.As(err, &ne) && ne.Timeout():
 				s.logC.Info("ftp: idle timeout")
+				_ = s.reply(c, s.engine.CloseSession(sess, engine.CloseIdle))
 			default:
 				s.logC.Error("ftp: read failed", slog.Any("err", err))
 			}
@@ -194,32 +196,43 @@ func acquire(ctx context.Context, guard chan struct{}) bool {
 func (s *server) reply(w io.Writer, reply engine.Reply) error {
 	var builder strings.Builder
 	code := strconv.Itoa(int(reply.Code))
-	idx := 0
 
-	if len(reply.Messages) > 1 || len(reply.Body) > 0 {
-		for ; idx < len(reply.Messages)-1; idx++ {
-			builder.WriteString(code)
-			builder.WriteString("-")
-			builder.WriteString(reply.Messages[idx])
-			builder.WriteString("\r\n")
-		}
-
-		if len(reply.Body) > 0 {
-			for _, b := range reply.Body {
-				builder.WriteString(" ")
-				builder.WriteString(b)
-				builder.WriteString("\r\n")
-			}
-			builder.WriteString(code)
-			builder.WriteString(" ")
-			builder.WriteString("END")
-		}
-	} else {
-		builder.WriteString(code)
-		builder.WriteString(" ")
-		builder.WriteString(reply.Messages[idx])
+	lines := reply.Messages
+	if len(lines) == 0 {
+		lines = []string{engine.MsgByCode(reply.Code)}
 	}
-	builder.WriteString("\r\n")
+
+	// Многострочность определяется не только Body: RFC 959 §4.2 требует, чтобы
+	// каждое продолжение начиналось с кода и дефиса. Иначе первой строки нет
+	// вовсе, и клиент не видит начала ответа.
+	multi := len(lines) > 1 || len(reply.Body) > 0
+
+	for _, line := range lines {
+		builder.WriteString(code)
+		if multi {
+			builder.WriteString("-")
+		} else {
+			builder.WriteString(" ")
+		}
+		builder.WriteString(line)
+		builder.WriteString("\r\n")
+	}
+
+	for _, b := range reply.Body {
+		// Строки данных FEAT и HELP — ровно с одним ведущим пробелом.
+		builder.WriteString(" ")
+		builder.WriteString(b)
+		builder.WriteString("\r\n")
+	}
+
+	// Терминатор «<code> End» нужен только многострочному ответу, и принадлежит
+	// он, а не ответу целиком: каждая строка уже оканчивается на <CRLF> (§4.2),
+	// иначе однозначное сообщение получает пустую строку хвостом, и клиент,
+	// читающий ответы построчно, принимает её за начало следующего.
+	if multi {
+		builder.WriteString(code)
+		builder.WriteString(" End\r\n")
+	}
 
 	str := builder.String()
 	_, err := w.Write([]byte(str))

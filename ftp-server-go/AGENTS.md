@@ -10,9 +10,9 @@
 
 ## Текущее состояние
 
-- `main.go` — шаблон GoLand: hello world + TIP-комментарии, протокола нет.
-- `internal/config`, `internal/service/server` — по одной строке `package …`, добавлены из IDE.
-- `Makefile` — пустой (0 байт), целей нет.
+- Реализовано handshake-ядро: `USER`, `PASS`, `QUIT`, `NOOP`, `HELP`, `FEAT`, `SYST`, `OPTS`, `TYPE`, `MODE`, `STRU`, `PORT`, `PASV`, `LIST`, `PWD`, `CWD`, `CDUP`. Канал данных поднимается на команде передачи, не на `PORT`/`PASV`.
+- Команд передачи файлов (`RETR`, `STOR`, …) и колонок дома/прав в схеме учётной записи нет; чек-лист расхождений — в [docs/architecture.md](docs/architecture.md), раздел «Чем текущий код отличается».
+- Тесты: `go test ./internal/...` (белый ящик в пакетах `engine` и `server`, внешних зависимостей у тестов нет). `Makefile` пуст, целей нет.
 
 ## Конвенции
 

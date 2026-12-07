@@ -113,11 +113,12 @@ func lsName(name string) string {
 }
 
 func (e *defEngine) handleLIST(ctx context.Context, s *Session, args []string) Decision {
-	if len(args) == 0 {
-		args = []string{s.Dir}
+	target := s.Dir
+	if len(args) > 0 {
+		target = s.resolve(args[0])
 	}
 
-	d, err := e.fs.ReadDir(ctx, args[0])
+	d, err := e.fs.ReadDir(ctx, s.realPath(target))
 	if err != nil {
 		return Decision{
 			Reply: ReplyByCode(FTPCodeFileUnavailable),
@@ -130,9 +131,55 @@ func (e *defEngine) handleLIST(ctx context.Context, s *Session, args []string) D
 		Reply: ReplyByCode(FTPCodeFileStatusOk),
 		Transfer: &Transfer{
 			Kind:   TransferList,
-			Path:   args[0],
+			Path:   target,
 			Source: formatList(d),
 		},
+	}
+}
+
+// handleCWD меняет текущий каталог. Ответ 250, а не 200: таблица RFC 959 §4.2.2
+// относит удачную смену каталога к «requested file action okay, completed».
+func (e *defEngine) handleCWD(ctx context.Context, s *Session, args []string) Decision {
+	if len(args) == 0 {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+		}
+	}
+
+	return e.chdir(ctx, s, args[0])
+}
+
+// handleCDUP — частный случай CWD с «..» (§4.1.2), коды общие с CWD. Таблица
+// §4.2.2 даёт CDUP 200, но текст команды требует идентичности с CWD, то есть 250.
+func (e *defEngine) handleCDUP(ctx context.Context, s *Session, args []string) Decision {
+	if len(args) != 0 {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+		}
+	}
+
+	return e.chdir(ctx, s, "..")
+}
+
+// chdir — общее тело CWD и CDUP, чтобы проверки не разъехались на две копии.
+func (e *defEngine) chdir(ctx context.Context, s *Session, arg string) Decision {
+	target := s.resolve(arg)
+	info, err := e.fs.Stat(ctx, s.realPath(target))
+	if err != nil {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeFileUnavailable),
+		}
+	}
+	if !info.IsDir {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, target+" is not a directory"),
+		}
+	}
+
+	s.Dir = target
+
+	return Decision{
+		Reply: ReplyByCodeAndMsg(FTPCodeFileActionCompleted, "\""+target+"\" is the current directory"),
 	}
 }
 
@@ -142,7 +189,12 @@ func (e *defEngine) handlePWD(ctx context.Context, s *Session, args []string) De
 			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
 		}
 	}
+	// §4.2.2 и приложение к §5: 257 отдаётся как `257 "<dir>" <commentary>`,
+	// кавычка внутри имени удваивается. Без ограничительных кавычек клиент,
+	// ищущий конец поля, берёт всю строку и получает путь с хвостом текста.
+	dir := strings.ReplaceAll(s.Dir, "\"", "\"\"")
+
 	return Decision{
-		Reply: ReplyByCodeAndMsg(FTPCodeDirectoryCreated, fmt.Sprintf("\"%s\" is current directory", s.Dir)),
+		Reply: ReplyByCodeAndMsg(FTPCodeDirectoryCreated, fmt.Sprintf("\"%s\" is current directory", dir)),
 	}
 }

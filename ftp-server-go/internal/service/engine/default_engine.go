@@ -61,12 +61,18 @@ func (e *defEngine) RegisterCommands() {
 	e.cmd["OPTS"] = e.handleOPTS
 	// Тип представления не зависит от учётной записи, поэтому доступен и до входа.
 	e.cmd["TYPE"] = e.handleTYPE
+	e.cmd["MODE"] = e.handleMODE
+	e.cmd["STRU"] = e.handleSTRU
+	e.cmd["NOOP"] = e.handleNOOP
+	e.cmd["QUIT"] = e.handleQUIT
 
 	// команды доступные после авторизации
 	e.authCmd["PORT"] = e.handlePORT
 	e.authCmd["PASV"] = e.handlePASV
 	e.authCmd["LIST"] = e.handleLIST
 	e.authCmd["PWD"] = e.handlePWD
+	e.authCmd["CWD"] = e.handleCWD
+	e.authCmd["CDUP"] = e.handleCDUP
 }
 
 func (e *defEngine) OpenSession(local, remote string) *Session {
@@ -75,7 +81,9 @@ func (e *defEngine) OpenSession(local, remote string) *Session {
 		Local:  hostOnly(local),
 		Remote: remote,
 		Auth:   AuthNone,
-		// Состояние нового соединения по умолчанию: TYPE A, MODE S, STRU F.
+		// Состояние нового соединения по умолчанию: каталог — корень, TYPE A,
+		// MODE S, STRU F (RFC 959 §5.1).
+		Dir:  "/",
 		Repr: Representation{Type: 'A', Mode: 'S', Stru: 'F'},
 	}
 }
@@ -95,9 +103,29 @@ func (e *defEngine) Greet(s *Session) Reply {
 	}
 }
 
+// parseCommand делит строку на код команды и аргумент. Код регистронезависим
+// (RFC 959 §2.2), а всё после первого <SP> — один аргумент целиком, включая
+// пробелы (§2.2, RFC 2640 §3.1): имя каталога или пароль с пробелом не должны
+// рассыпаться на части. Хвостовой пробел без аргумента даёт пустой остаток, то
+// есть «аргумента нет», а не аргумент-пробел.
 func (e *defEngine) parseCommand(line string) (string, []string) {
-	args := strings.Split(line, " ")
-	return args[0], args[1:]
+	name, rest, _ := strings.Cut(line, " ")
+	if rest == "" {
+		return strings.ToUpper(name), nil
+	}
+
+	// Код команды регистронезависим (§2.2), карта обработчиков — нет.
+	return strings.ToUpper(name), []string{rest}
+}
+
+// words дробит аргумент на поля. Разделение — забота команды, а не парсера:
+// поля TYPE/MODE/STRU/OPTS разделяются одним или несколькими <SP> (§2.2), поля
+// пути, наоборот, значимы (RFC 2640 §3.1).
+func words(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	return strings.Fields(args[0])
 }
 
 func (e *defEngine) Exec(ctx context.Context, s *Session, line string) Decision {
@@ -189,9 +217,14 @@ func (e *defEngine) CompleteTransfer(ctx context.Context, s *Session, result Tra
 	}
 }
 
+// CloseSession — прощальный ответ для случаев, когда соединение закрывает сервер.
+// Клиентский QUIT получает 221 из Exec, поэтому сюда приходят таймаут и остановка
+// процесса: по §4.2.2 сервер, закрывающий управляющее соединение сам, отвечает 421.
 func (e *defEngine) CloseSession(s *Session, reason CloseReason) Reply {
-	return Reply{
-		Code:     FTPCodeServiceClosing,
-		Messages: []string{"Service closing"},
+	switch reason {
+	case CloseIdle, CloseShutdown:
+		return ReplyByCode(FTPCodeServiceUnavailable)
+	default:
+		return ReplyByCode(FTPCodeServiceClosing)
 	}
 }

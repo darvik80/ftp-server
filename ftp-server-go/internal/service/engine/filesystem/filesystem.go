@@ -14,6 +14,7 @@ type FileInfo struct {
 	Name        string
 	Size        int64
 	Permissions string
+	IsDir       bool
 }
 
 type DirEntry struct {
@@ -60,7 +61,13 @@ func (f *filesystem) OpenRead(ctx context.Context, path string) (io.ReadCloser, 
 
 func (f *filesystem) OpenWrite(ctx context.Context, path string, append bool) (io.WriteCloser, error) {
 	fullPath := filepath.Join(f.root, path)
-	file, err := os.Open(fullPath)
+	// Файл создаётся, если его нет: STOR пишет заново, APPE дописывает.
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if append {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	}
+
+	file, err := os.OpenFile(fullPath, flags, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +86,7 @@ func (f *filesystem) Stat(ctx context.Context, path string) (FileInfo, error) {
 		Name:        file.Name(),
 		Permissions: file.Mode().String(),
 		Size:        file.Size(),
+		IsDir:       file.IsDir(),
 	}, nil
 }
 
