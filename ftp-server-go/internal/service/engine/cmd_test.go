@@ -40,11 +40,14 @@ func TestExecBeforeAuth(t *testing.T) {
 		{"MODE S", FTPCodeCommandCompleted},
 		{"STRU F", FTPCodeCommandCompleted},
 		{"NOOP", FTPCodeCommandCompleted},
-		{"HELP", FTPCodeCommandCompleted},
-		{"PWD", FTPCodeCommandNotImplemented},
-		{"LIST", FTPCodeCommandNotImplemented},
-		{"CWD /", FTPCodeCommandNotImplemented},
-		{"PORT 127,0,0,1,8,0", FTPCodeCommandNotImplemented},
+		{"HELP", FTPCodeHelpMessage},
+		// До входа эти команды закрыты учётной записью, а не отсутствием
+		// реализации: §4.2.2 даёт им 530, а 502 зарезервирован под «сервер
+		// знает команду, но не делает её».
+		{"PWD", FTPCodeLoginIncorrect},
+		{"LIST", FTPCodeLoginIncorrect},
+		{"CWD /", FTPCodeLoginIncorrect},
+		{"PORT 127,0,0,1,8,0", FTPCodeLoginIncorrect},
 	}
 
 	for _, tt := range tests {
@@ -284,9 +287,8 @@ func TestExecAuthErrors(t *testing.T) {
 
 	t.Run("пустой аргумент", func(t *testing.T) {
 		s := newSession(t, e)
-		// 500 вместо 501 — расхождение с §4.2.2: отсутствие аргумента есть
-		// ошибка аргумента. Тест держит текущий код, правка — отдельный шаг.
-		wantCode(t, "USER", e.Exec(ctx, s, "USER"), FTPCodeSyntaxErrorCommandNotRecognized)
+		// 501 по §4.2.2: USER распознан, отсутствует аргумент.
+		wantCode(t, "USER", e.Exec(ctx, s, "USER"), FTPCodeSyntaxErrorInParameters)
 	})
 }
 
@@ -302,28 +304,58 @@ func TestExecQuitNeedsNoLogin(t *testing.T) {
 	wantCode(t, "QUIT x", e.Exec(t.Context(), s, "QUIT x"), FTPCodeSyntaxErrorInParameters)
 }
 
-// TestExecUnknownCommand держит фактическое поведение: нераспознанная команда
-// отвечает 502. По §4.2.2 «command unrecognized» — это 500, а 502 означает
-// «команда не реализована на этом сайте»; расхождение лечится в exec().
+// TestExecUnknownCommand различает два отказа по §4.2.2: слово, которого в FTP
+// нет, — 500 «command unrecognized», а команда протокола без реализации — 502
+// «command not implemented». Клиент читает первую цифру иначе: 502 означает, что
+// повторять команду на этом сервере бессмысленно, 500 — что строка испорчена.
 func TestExecUnknownCommand(t *testing.T) {
 	e, _, _ := newTestEngine(t)
 	s := newSession(t, e)
 	ctx := t.Context()
+	mustLogin(t, e, s, "ivan", "se cret")
 
-	for _, line := range []string{"FOO", "RETR a.txt", "STOR b", "ACCT x", "SITE CHMOD 644 f"} {
+	for _, line := range []string{"FOO", "SITE CHMOD 644 f", "XCMD", "USERX ivan"} {
 		d := e.Exec(ctx, s, line)
-		if d.Reply.Code != FTPCodeCommandNotImplemented {
-			t.Errorf("Exec(%q) code = %d, want 502 (см. комментарий к тесту)", line, d.Reply.Code)
+		if d.Reply.Code != FTPCodeSyntaxErrorCommandNotRecognized {
+			t.Errorf("Exec(%q) code = %d, want 500", line, d.Reply.Code)
 		}
 		if d.Transfer != nil {
 			t.Errorf("Exec(%q): передача у нераспознанной команды", line)
 		}
 	}
+
+	for _, line := range []string{"RETR a.txt", "STOR b", "ACCT x", "MLSD", "ABOR", "REST 100"} {
+		d := e.Exec(ctx, s, line)
+		if d.Reply.Code != FTPCodeCommandNotImplemented {
+			t.Errorf("Exec(%q) code = %d, want 502", line, d.Reply.Code)
+		}
+	}
 }
 
-// TestExecAuthGate: файловые команды закрыты до входа. Код 502 вместо 530 — то
-// же расхождение, что и в TestExecUnknownCommand: движок не различает «нет
-// учётной записи» и «команды нет».
+// TestExecUnimplementedNeedsLogin: команды из списка «знаем, но не делаем» тоже
+// требуют учётной записи, и 530 идёт раньше 502 — иначе сервер выдаёт порядок
+// проверок, по которому клиент не отличает «войди» от «эта команда не нужна».
+func TestExecUnimplementedNeedsLogin(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+
+	for _, line := range []string{"RETR a.txt", "STOR b", "MKD x", "DELE b"} {
+		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeLoginIncorrect)
+	}
+
+	// Команды входа и справки доступны без учётной записи и без 530.
+	for _, line := range []string{"SYST", "QUIT x"} {
+		d := e.Exec(ctx, s, line)
+		if d.Reply.Code == FTPCodeLoginIncorrect {
+			t.Errorf("Exec(%q) ответил 530 без входа", line)
+		}
+	}
+}
+
+// TestExecAuthGate: файловые команды закрыты до входа и отвечают 530 (§4.2.2
+// «not logged in»), а не 502 — движок обязан различать отсутствие учётной
+// записи и отсутствие реализации.
 func TestExecAuthGate(t *testing.T) {
 	e, fsys, _ := newTestEngine(t)
 	s := newSession(t, e)
@@ -333,8 +365,8 @@ func TestExecAuthGate(t *testing.T) {
 	fsys.stats["/x"] = filesystem.FileInfo{IsDir: true}
 	s.Data = &DataEndpoint{Mode: DataActive, Ip: net.ParseIP("127.0.0.1"), Port: 1}
 
-	for _, line := range []string{"LIST /x", "CWD /x", "CDUP", "PWD"} {
-		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeCommandNotImplemented)
+	for _, line := range []string{"LIST /x", "CWD /x", "CDUP", "PWD", "PASV"} {
+		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeLoginIncorrect)
 		if fsys.lastRead != "" || fsys.lastStat != "" {
 			t.Fatalf("%q дошла до filesystem без входа", line)
 		}
@@ -662,4 +694,78 @@ func readAll(t *testing.T, r io.ReadCloser) string {
 		t.Fatalf("чтение источника передачи: %v", err)
 	}
 	return string(b)
+}
+
+func TestNormalizeHome(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"/", ""},
+		{"u1", "u1"},
+		{"/u1", "u1"},
+		{"u1/", "u1"},
+		{"/u1//sub", "u1/sub"},
+		{"./u1", "u1"},
+		// Побег гасится ведущим слэшем в Clean: «..» над корнем не существует,
+		// поэтому hostile home сужает видимость внутри корня, а не расширяет её.
+		{"../secret", "secret"},
+		{"../../etc/passwd", "etc/passwd"},
+		{"u1/../../x", "x"},
+		{"c:/windows", "c:/windows"},
+	}
+
+	for _, tt := range tests {
+		if got := normalizeHome(tt.in); got != tt.want {
+			t.Errorf("normalizeHome(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestExecPASSHomeBoundsView: Home учётки — префикс внутри корня filesystem.
+// Клиент видит «/», а наружу уходит «home/…»; побег из дома невозможен и
+// снаружи, и самой строкой дома в базе.
+func TestExecPASSHomeBoundsView(t *testing.T) {
+	e, _, acc := newTestEngine(t)
+	acc.home = "u1"
+	s := newSession(t, e)
+	ctx := t.Context()
+
+	mustLogin(t, e, s, "ivan", "se cret")
+	if s.Home != "u1" {
+		t.Fatalf("Home = %q, want u1", s.Home)
+	}
+	if got := s.realPath("/"); got != "u1" {
+		t.Errorf("realPath(/) = %q, want u1", got)
+	}
+	if got := s.realPath("/sub/file.txt"); got != "u1/sub/file.txt" {
+		t.Errorf("realPath = %q, want u1/sub/file.txt", got)
+	}
+
+	wantCode(t, "PWD", e.Exec(ctx, s, "PWD"), FTPCodeDirectoryCreated)
+	if s.Dir != "/" {
+		t.Errorf("Dir = %q, want /: клиент не должен видеть home в FTP-пути", s.Dir)
+	}
+
+	// Побег из дома гасится так же, как побег из корня.
+	wantCode(t, "CWD /../../etc", e.Exec(ctx, s, "CWD /../../etc"), FTPCodeFileUnavailable)
+	if strings.Contains(s.realPath(s.Dir), "..") {
+		t.Errorf("realPath(%q) = %q содержит побег", s.Dir, s.realPath(s.Dir))
+	}
+}
+
+func TestExecPASSHostileHomeStaysInsideRoot(t *testing.T) {
+	e, _, acc := newTestEngine(t)
+	acc.home = "../../../etc"
+	s := newSession(t, e)
+
+	mustLogin(t, e, s, "ivan", "se cret")
+	if s.Home != "etc" {
+		t.Fatalf("Home = %q, want etc: строка в базе не должна раздвигать видимость", s.Home)
+	}
+	if got := s.realPath("/passwd"); got != "etc/passwd" {
+		t.Errorf("realPath = %q, want etc/passwd", got)
+	}
 }

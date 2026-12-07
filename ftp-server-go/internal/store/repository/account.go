@@ -11,12 +11,18 @@ import (
 )
 
 type Account struct {
-	ID        uint           `gorm:"primaryKey" json:"id"`
-	Username  string         `gorm:"unique" json:"username"`
-	Password  string         `json:"password"`
-	Email     string         `json:"email"`
-	Phone     string         `json:"phone"`
-	Role      string         `json:"role"`
+	ID       uint   `gorm:"primaryKey" json:"id"`
+	Username string `gorm:"unique" json:"username"`
+	Password string `json:"password"`
+	Email    string `json:"email"`
+	Phone    string `json:"phone"`
+	Role     string `json:"role"`
+	// Home — каталог внутри корня filesystem, пустое значение означает общий
+	// корень. CanWrite по умолчанию истинна: существующие строки при добавлении
+	// колонки получают именно default, и false превратил бы миграцию в потерю
+	// доступа у всех учётных записей сразу.
+	Home      string         `json:"home"`
+	CanWrite  bool           `gorm:"default:true" json:"can_write"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at"`
@@ -49,8 +55,11 @@ func (r *AccountRepository) Exists(ctx context.Context, username string) (bool, 
 	return true, nil
 }
 
-func (r *AccountRepository) CreateAccount(ctx context.Context, username, password string) error {
-	if err := r.db.WithContext(ctx).Create(&Account{Username: username, Password: password}).Error; err != nil {
+func (r *AccountRepository) CreateAccount(ctx context.Context, username, password, home string) error {
+	account := &Account{Username: username, Password: password, Home: home}
+	// CanWrite не заполняется: пустое значение плюс default:true дают запись с
+	// разрешённой записью, как у newly created учётки по умолчанию.
+	if err := r.db.WithContext(ctx).Create(account).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return store.ErrRecordAlreadyExists
 		}

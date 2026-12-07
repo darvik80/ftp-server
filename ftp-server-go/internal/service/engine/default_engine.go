@@ -128,8 +128,49 @@ func words(args []string) []string {
 	return strings.Fields(args[0])
 }
 
+// unescape2640 расколдовывает экранирование путей RFC 2640 §2.2: «<CR><NUL>»
+// означает настоящий CR внутри имени. Одиночный CR или NUL вне пары значимых
+// команд не образуют, поэтому кадр отклоняется целиком, а не вырезается:
+// молча выбросить байт — значит отдать клиенту не тот путь, о котором он просил.
+func unescape2640(line string) (string, bool) {
+	if !strings.ContainsRune(line, '\r') && !strings.ContainsRune(line, 0) {
+		return line, true
+	}
+
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\r':
+			if i+1 < len(line) && line[i+1] == 0 {
+				b.WriteByte('\r')
+				i++
+
+				continue
+			}
+
+			return "", false
+		case 0:
+			return "", false
+		default:
+			b.WriteByte(line[i])
+		}
+	}
+
+	return b.String(), true
+}
+
 func (e *defEngine) Exec(ctx context.Context, s *Session, line string) Decision {
-	d := e.exec(ctx, s, line)
+	clean, ok := unescape2640(line)
+	if !ok {
+		// Последовательность ломается: после испорченного кадра PASS без
+		// предшествующего USER быть не может.
+		s.LastCommand = ""
+
+		return Decision{Reply: ReplyByCode(FTPCodeSyntaxErrorCommandNotRecognized)}
+	}
+
+	d := e.exec(ctx, s, clean)
 	if d.Transfer == nil {
 		return d
 	}
@@ -144,6 +185,21 @@ func (e *defEngine) Exec(ctx context.Context, s *Session, line string) Decision 
 	return d
 }
 
+// unimplemented — команды FTP, которые сервер узнаёт, но не делает. Значение —
+// требуют ли они входа. §4.2.2 разделяет коды: распознанная, но не сделанная
+// команда отвечает 502, неизвестное слово — 500, а вход без учётной записи —
+// 530. Без этого списка «RETR» и «FOO» отвечали бы одинаково, хотя клиент по
+// первой цифре решает, пробовать ли команду вообще.
+var unimplemented = map[string]bool{
+	"ABOR": true, "ACCT": true, "ALLO": true, "APPE": true, "AUTH": true,
+	"CCC": true, "DELE": true, "EPSV": true, "EPRT": true, "LANG": true,
+	"MDTM": true, "MFMT": true, "MKD": true, "MLSD": true, "MLST": true,
+	"NLST": true, "PBSZ": true, "PROT": true, "REST": true, "REIN": true,
+	"RETR": true, "RMD": true, "RNFR": true, "RNTO": true, "SIZE": true,
+	"SMNT": true, "STAT": true, "STOU": true, "STOR": true,
+	"XCWD": true, "XCUP": true, "XPWD": true, "XMKD": true, "XRMD": true,
+}
+
 func (e *defEngine) exec(ctx context.Context, s *Session, line string) Decision {
 	cmd, args := e.parseCommand(line)
 	defer func() {
@@ -154,15 +210,33 @@ func (e *defEngine) exec(ctx context.Context, s *Session, line string) Decision 
 		return handler(ctx, s, args)
 	}
 
-	if s.Auth == AuthOK {
-		if handler, ok := e.authCmd[cmd]; ok {
-			return handler(ctx, s, args)
+	if handler, ok := e.authCmd[cmd]; ok {
+		// До входа команда не выполняется: файловые команды завязаны на Home
+		// учётки, а движок не знает, чей каталог показывать.
+		if s.Auth != AuthOK {
+			return Decision{Reply: ReplyByCode(FTPCodeLoginIncorrect)}
+		}
+
+		return handler(ctx, s, args)
+	}
+
+	if needsAuth, known := unimplemented[cmd]; known {
+		if needsAuth && s.Auth != AuthOK {
+			return Decision{Reply: ReplyByCode(FTPCodeLoginIncorrect)}
+		}
+
+		return Decision{
+			Reply: Reply{
+				Code:     FTPCodeCommandNotImplemented,
+				Messages: []string{"Command not implemented"},
+			},
 		}
 	}
+
 	return Decision{
 		Reply: Reply{
-			Code:     FTPCodeCommandNotImplemented,
-			Messages: []string{"Command not implemented"},
+			Code:     FTPCodeSyntaxErrorCommandNotRecognized,
+			Messages: []string{"Command not recognized"},
 		},
 	}
 }

@@ -4,15 +4,15 @@
 
 ## Стек и запуск
 
-- Go 1.27 (`go.mod`), внешних зависимостей нет.
-- Запуск: `go run .` (из этой папки). Порт/корень — `FTP_PORT`, `FTP_ROOT`.
+- Go 1.27 (`go.mod`). Зависимости: `spf13/viper` (конфиг), `gorm.io/gorm` + `glebarez/sqlite` (учётки), `golang.org/x/crypto/argon2` (хэш пароля), `golang.org/x/sync/errgroup`.
+- Запуск: `go run .` (из этой папки). Файл `config.json` необязателен: все ключи имеют дефолты, список — в [config.example.json](config.example.json). Переменные окружения перекрывают файл: `FTP_ADDRESS`, `FTP_PORT`, `FTP_PUBLIC_IP`, `FTP_MAX_SESSIONS`, `FTP_DB_URI`, `FTP_ROOT`, `FTP_LOG_LEVEL`, `FTP_LOG_FILE`, `FTP_LOG_CONSOLE_LEVEL` (см. `envOverrides` в `internal/config/config.go`).
 - На этой машине `go test` упирается в дисковый I/O (25–50 с на полностью кэшированный прогон) — не молотить тесты на каждый чих.
 
 ## Текущее состояние
 
 - Реализовано handshake-ядро: `USER`, `PASS`, `QUIT`, `NOOP`, `HELP`, `FEAT`, `SYST`, `OPTS`, `TYPE`, `MODE`, `STRU`, `PORT`, `PASV`, `LIST`, `PWD`, `CWD`, `CDUP`. Канал данных поднимается на команде передачи, не на `PORT`/`PASV`.
-- Команд передачи файлов (`RETR`, `STOR`, …) и колонок дома/прав в схеме учётной записи нет; чек-лист расхождений — в [docs/architecture.md](docs/architecture.md), раздел «Чем текущий код отличается».
-- Тесты: `go test ./internal/...` (белый ящик в пакетах `engine` и `server`, внешних зависимостей у тестов нет). `Makefile` пуст, целей нет.
+- Команд передачи файлов (`RETR`, `STOR`, …) нет: они отвечают 502. Колонки `home` и `can_write` в схеме учётной записи есть, `home` нормализуется при входе и не выпускает сессию за `filesystem.root`. Граница chroot живёт в `internal/service/engine/filesystem` (`resolve`), а не в движке. Чек-лист расхождений — в [docs/architecture.md](docs/architecture.md), раздел «Чем текущий код отличается».
+- Тесты: `go test ./internal/...` (белый ящик в пакетах `config`, `engine`, `engine/filesystem`, `server`). Сборка тестов требует, чтобы `internal/config` читал конфиг из явного каталога — файл с диска в юнит-тестах не используется. Цели `Makefile`: `make test`, `make vet`, `make fmt`, `make check` (fmt-check + vet + test), `make build`.
 
 ## Конвенции
 
@@ -31,5 +31,5 @@
 ## На что смотреть в Go именно
 
 - Два соединения (управляющее + данных) — это две разные TCP-сессии на один сокет-Listener нельзя «подменить» одним goroutine-циклом без явной модели состояния сессии.
-- Управляющий поток читается как NVT ASCII поверх TCP ([RFC 854](../docs/rfc-854.md)): разделитель CRLF, возможны Telnet IAC-байты.
+- Управляющий поток читается как NVT ASCII поверх TCP ([RFC 854](../docs/rfc-854.md)): разделитель CRLF, возможны Telnet IAC-байты — их снимает `stripTelnetIAC` (`internal/service/server/telnet.go`) до разбора команды; `IAC IAC` даёт литеральный `0xFF`, `IAC SB … IAC SE` выбрасывается целиком.
 - Активный режим (`PORT`) требует исходящего подключения сервера к клиенту — на Windows/с firewall это отдельная история с правами и диапазонами.

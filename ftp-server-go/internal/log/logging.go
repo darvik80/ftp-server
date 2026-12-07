@@ -232,9 +232,11 @@ func (h *springHandler) Handle(_ context.Context, r slog.Record) error {
 		return true
 	})
 
-	if h.addSource && r.Source != nil {
-		src := r.Source()
-		b = h.paint(b, faint, " ("+filepath.Base(src.File)+":"+strconv.Itoa(src.Line)+")")
+	// Source — метод, и сравнение с nil всегда истинно; проверяется результат.
+	if h.addSource {
+		if src := r.Source(); src != nil {
+			b = h.paint(b, faint, " ("+filepath.Base(src.File)+":"+strconv.Itoa(src.Line)+")")
+		}
 	}
 	if stack != "" {
 		b = append(b, '\n')

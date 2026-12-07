@@ -12,6 +12,7 @@ import (
 	"ftp-server-go/internal/service/server"
 	"ftp-server-go/internal/store"
 	"ftp-server-go/internal/store/repository"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -53,12 +54,18 @@ func run(ctx context.Context) error {
 	}
 	acc := account.New(accRepo)
 	for _, a := range cfg.Accounts.Users {
-		if err := acc.Register(ctx, a.Username, a.Password); err != nil && !errors.Is(err, account.ErrUserAlreadyExists) {
+		// Учётка уже существует — home из конфига не применяется: источник
+		// истины для существующих записей база данных, иначе правка конфига
+		// молча перематывала бы дома при каждом запуске.
+		if err := acc.Register(ctx, a.Username, a.Password, a.Home); err != nil && !errors.Is(err, account.ErrUserAlreadyExists) {
 			return fmt.Errorf("create account: %w", err)
 		}
 	}
 
-	fs := filesystem.New(cfg)
+	fs, err := filesystem.New(cfg)
+	if err != nil {
+		return fmt.Errorf("setup filesystem: %w", err)
+	}
 
 	e := engine.NewDefaultEngine(cfg, acc, fs)
 	e.RegisterCommands()
@@ -69,15 +76,13 @@ func run(ctx context.Context) error {
 	})
 
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		logger.Error("services stopped with errors", err)
+		logger.Error("services stopped with errors", slog.Any("err", err))
 		os.Exit(1)
 	}
 
 	return nil
 }
 
-// TIP <p>To run your code, right-click the code and select <b>Run</b>.</p> <p>Alternatively, click
-// the <icon src="AllIcons.Actions.Execute"/> icon in the gutter and select the <b>Run</b> menu item from here.</p>
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

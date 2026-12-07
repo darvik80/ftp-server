@@ -148,7 +148,10 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 			return
 		}
 
-		cmd := strings.TrimRight(line, "\r\n")
+		// NVT ASCII допускает телеНет-команды в том же потоке (RFC 854), а
+		// RFC 959 требует от сервера их игнорировать: клиент или промежуточный
+		// прокси дописывает «IAC WILL ECHO» в строку команды.
+		cmd := strings.TrimRight(stripTelnetIAC(line), "\r\n")
 		if cmd == "" {
 			if err := s.reply(c, engine.Reply{
 				Code:     engine.FTPCodeSyntaxErrorInParameters,

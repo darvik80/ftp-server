@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"ftp-server-go/internal/service/engine/filesystem"
 	"slices"
 	"testing"
 )
@@ -32,7 +33,9 @@ func TestParseCommand(t *testing.T) {
 		// удобно: клиенты так не пишут, а «подружить» можно одной проверкой.
 		{"LIST  ", "LIST", []string{" "}},
 		{"", "", nil},
-		{" ", " ", nil},
+		// Строка из одного пробела: разделитель найден на нулевой позиции,
+		// остаток пуст — значит кода нет и аргумента нет. exec отвечает 500.
+		{" ", "", nil},
 		// Лишний разделитель остаётся частью остатка: поля извлекает команда.
 		{"TYPE  I", "TYPE", []string{" I"}},
 		{"OPTS  UTF8  ON", "OPTS", []string{" UTF8  ON"}},
@@ -73,5 +76,68 @@ func TestWords(t *testing.T) {
 		if got := words(tt.args); !slices.Equal(got, tt.want) {
 			t.Errorf("words(%q) = %q, want %q", tt.args, got, tt.want)
 		}
+	}
+}
+
+// TestUnescape2640 — расколдовывание путей RFC 2640 §2.2. Одиночный CR и NUL вне
+// пары отклоняются вместе с кадром: вырезать байт молча значит отдать клиенту
+// не тот путь, о котором он просил.
+func TestUnescape2640(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"USER ivan", "USER ivan", true},
+		{"CWD /обычный путь", "CWD /обычный путь", true},
+		// <CR><NUL> — настоящий CR внутри имени.
+		{"CWD a\r\x00b", "CWD a\rb", true},
+		{"CWD \r\x00\r\x00", "CWD \r\r", true},
+		// Одиночные управляющие байты.
+		{"CWD a\rb", "", false},
+		{"CWD a\x00b", "", false},
+		{"CWD a\x00", "", false},
+		// Оборванная пару в конце строки: CR без NUL — не экранирование.
+		{"CWD abc\r", "", false},
+	}
+
+	for _, tt := range tests {
+		got, ok := unescape2640(tt.in)
+		if ok != tt.ok || got != tt.want {
+			t.Errorf("unescape2640(%q) = %q, %v; want %q, %v", tt.in, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestExecRejectsStrayControlBytes: кадр с NUL не доходит до обработчика и
+// сбрасывает последовательность команд, чтобы за ним не прошёл PASS.
+func TestExecRejectsStrayControlBytes(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+
+	wantCode(t, "USER iv\x00an", e.Exec(ctx, s, "USER iv\x00an"), FTPCodeSyntaxErrorCommandNotRecognized)
+	if s.User != "" {
+		t.Errorf("User = %q после отклонённого кадра, want пусто", s.User)
+	}
+	if s.LastCommand != "" {
+		t.Errorf("LastCommand = %q, want пусто: испорченный кадр не должен оставлять след в последовательности", s.LastCommand)
+	}
+	// Состояние входа не сдвинулось, поэтому PASS без USER по-прежнему 503.
+	wantCode(t, "PASS se cret", e.Exec(ctx, s, "PASS se cret"), FTPCodeIncorrectSequenceOfCommands)
+}
+
+// TestExecCRNULInPath — экранированный CR должен дойти до filesystem как часть
+// имени, а не разбить команду.
+func TestExecCRNULInPath(t *testing.T) {
+	e, fsys, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+	mustLogin(t, e, s, "ivan", "se cret")
+
+	fsys.stats["/a\rb"] = filesystem.FileInfo{Name: "a\rb", IsDir: true}
+	wantCode(t, "CWD a\r\x00b", e.Exec(ctx, s, "CWD a\r\x00b"), FTPCodeFileActionCompleted)
+	if s.Dir != "/a\rb" {
+		t.Errorf("Dir = %q, want %q", s.Dir, "/a\rb")
 	}
 }

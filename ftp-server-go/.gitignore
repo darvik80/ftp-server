@@ -1,3 +1,5 @@
 config.json
 data.db
 *.db
+# корень передач по умолчанию (filesystem.root)
+files/

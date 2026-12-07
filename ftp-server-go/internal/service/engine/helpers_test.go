@@ -7,6 +7,7 @@ import (
 	"ftp-server-go/internal/service/engine/filesystem"
 	"io"
 	"net"
+	"path"
 	"testing"
 	"time"
 )
@@ -69,10 +70,18 @@ func (f *fakeFS) ReadDir(_ context.Context, p string) ([]filesystem.DirEntry, er
 	return entries, nil
 }
 
+// mkDir регистрирует каталог и всех его родителей: в настоящей файловой системе
+// CWD /a/b невозможен без /a, и CDUP должен находить родителя, не требуя от
+// теста расставлять ancestors вручную.
 func (f *fakeFS) mkDir(p string) {
-	f.stats[p] = filesystem.FileInfo{Name: p, IsDir: true}
-	if _, ok := f.dirs[p]; !ok {
-		f.dirs[p] = []filesystem.DirEntry{}
+	for cur := path.Clean(p); ; cur = path.Dir(cur) {
+		f.stats[cur] = filesystem.FileInfo{Name: cur, IsDir: true}
+		if _, ok := f.dirs[cur]; !ok {
+			f.dirs[cur] = []filesystem.DirEntry{}
+		}
+		if cur == "/" {
+			break
+		}
 	}
 }
 
@@ -86,7 +95,9 @@ type fakeAccounts struct {
 	lastPass string
 }
 
-func (a *fakeAccounts) Register(context.Context, string, string) error { return errNotImplemented }
+func (a *fakeAccounts) Register(context.Context, string, string, string) error {
+	return errNotImplemented
+}
 
 func (a *fakeAccounts) Exists(_ context.Context, username string) (bool, error) {
 	_, ok := a.users[username]

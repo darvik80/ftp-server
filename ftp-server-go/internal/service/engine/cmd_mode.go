@@ -33,7 +33,7 @@ func parsePortArg(arg string) (net.IP, int, error) {
 func (e *defEngine) handlePORT(ctx context.Context, s *Session, args []string) Decision {
 	if len(args) != 1 {
 		return Decision{
-			Reply: ReplyByCode(FTPCodeSyntaxErrorCommandNotRecognized),
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
 		}
 	}
 
@@ -61,7 +61,7 @@ func (e *defEngine) handlePORT(ctx context.Context, s *Session, args []string) D
 func (e *defEngine) handlePASV(ctx context.Context, s *Session, args []string) Decision {
 	if len(args) != 0 {
 		return Decision{
-			Reply: ReplyByCode(FTPCodeSyntaxErrorCommandNotRecognized),
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
 		}
 	}
 

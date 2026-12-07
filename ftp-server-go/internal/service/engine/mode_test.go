@@ -75,9 +75,9 @@ func TestExecPORT(t *testing.T) {
 	for _, line := range []string{"PORT 1,2,3", "PORT a,b,c,d,e,f", "PORT 1,2,3,4,0,0", "PORT 1,2,3,4,5,6 extra"} {
 		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeSyntaxErrorInParameters)
 	}
-	// Отсутствие аргумента — тоже ошибка аргумента; 500 здесь расходится с
-	// §4.2.2, как и у USER/PASS/PASV.
-	wantCode(t, "PORT", e.Exec(ctx, s, "PORT"), FTPCodeSyntaxErrorCommandNotRecognized)
+	// Отсутствие аргумента — 501 по §4.2.2: команда распознана, не хватает
+	// параметров.
+	wantCode(t, "PORT", e.Exec(ctx, s, "PORT"), FTPCodeSyntaxErrorInParameters)
 }
 
 func TestExecPASV(t *testing.T) {
@@ -111,7 +111,8 @@ func TestExecPASV(t *testing.T) {
 		t.Error("227 сообщает нулевой порт")
 	}
 
-	wantCode(t, "PASV x", e.Exec(ctx, s, "PASV x"), FTPCodeSyntaxErrorCommandNotRecognized)
+	// PASV не принимает параметров: лишнее слово — ошибка аргумента (501).
+	wantCode(t, "PASV x", e.Exec(ctx, s, "PASV x"), FTPCodeSyntaxErrorInParameters)
 }
 
 // TestExecPORTAfterPASV: смена режима после PASV обязана закрыть прежний сокет,

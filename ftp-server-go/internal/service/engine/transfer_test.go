@@ -233,8 +233,17 @@ func TestListPipeline(t *testing.T) {
 	}
 
 	body := readWithDeadline(t, mustAccept(t, incoming))
-	if !strings.HasSuffix(body, "sub dir\r\n") || !strings.Contains(body, " a.txt\r\n") {
+	// Порядок строк — порядок чтения каталога: «sub dir» идёт первым, поэтому
+	// проверяется окончание каждой строки, а не конца тела.
+	lines := strings.Split(strings.TrimSuffix(body, "\r\n"), "\r\n")
+	if len(lines) != 2 {
+		t.Fatalf("листинг = %q: want 2 строки", body)
+	}
+	if !strings.HasSuffix(lines[0], "sub dir") || !strings.HasSuffix(lines[1], "a.txt") {
 		t.Errorf("листинг по каналу = %q", body)
+	}
+	if !strings.Contains(lines[1], " 5 ") {
+		t.Errorf("размер файла не попал в листинг: %q", lines[1])
 	}
 	if strings.Count(body, "\r\n") != 2 {
 		t.Errorf("листинг = %q: две записи должны дать ровно два CRLF", body)

@@ -1,0 +1,41 @@
+{
+  "server": {
+    "public_ip": "",
+    "address": "127.0.0.1",
+    "port": 2121,
+    "read_buffer": 1024,
+    "idle_timeout": 60,
+    "max_sessions": 10,
+    "passive_from": 0,
+    "passive_to": 0,
+    "data_dial_timeout": 5,
+    "data_accept_timeout": 30,
+    "data_io_timeout": 60
+  },
+  "logger": {
+    "level": "info",
+    "console": "spring",
+    "console_level": "debug",
+    "file": "",
+    "file_level": "info",
+    "max_size_mb": 10,
+    "max_backups": 3,
+    "add_source": false,
+    "color": "always"
+  },
+  "database": {
+    "uri": "data.db"
+  },
+  "accounts": {
+    "users": [
+      {
+        "username": "example",
+        "password": "replace-me",
+        "home": ""
+      }
+    ]
+  },
+  "filesystem": {
+    "root": "./files"
+  }
+}

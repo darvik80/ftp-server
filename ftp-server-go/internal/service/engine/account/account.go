@@ -29,7 +29,7 @@ type Account struct {
 }
 
 type Accounts interface {
-	Register(ctx context.Context, username, password string) error
+	Register(ctx context.Context, username, password, home string) error
 	Exists(ctx context.Context, username string) (bool, error)
 	Authenticate(ctx context.Context, username, password string) (*Account, error)
 }
@@ -61,20 +61,23 @@ func (a *acc) Authenticate(ctx context.Context, username, password string) (*Acc
 		return nil, ErrAuthFailed
 	}
 
+	// Home и CanWrite переносятся из строки учётной записи как есть: границу
+	// пути определяет движок (engine.normalizeHome), а не слой хранения.
 	return &Account{
 		Username: account.Username,
-		CanWrite: true,
+		Home:     account.Home,
+		CanWrite: account.CanWrite,
 		CanRead:  true,
 		CanList:  true,
 	}, nil
 }
 
-func (a *acc) Register(ctx context.Context, username, password string) error {
+func (a *acc) Register(ctx context.Context, username, password, home string) error {
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	if err := a.account.CreateAccount(ctx, username, hash); err != nil {
+	if err := a.account.CreateAccount(ctx, username, hash, home); err != nil {
 		if errors.Is(err, store.ErrRecordAlreadyExists) {
 			return ErrUserAlreadyExists
 		}
