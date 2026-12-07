@@ -4,8 +4,10 @@ import (
 	"context"
 	"ftp-server-go/internal/config"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type FileInfo struct {
@@ -15,8 +17,13 @@ type FileInfo struct {
 }
 
 type DirEntry struct {
-	Name        string
-	Permissions string
+	Name    string
+	IsDir   bool
+	IsLink  bool
+	Target  string // только для IsLink
+	Size    int64
+	ModTime time.Time
+	Mode    os.FileMode
 }
 
 type Filesystem interface {
@@ -92,12 +99,27 @@ func (f *filesystem) ReadDir(ctx context.Context, path string) ([]DirEntry, erro
 	if err != nil {
 		return nil, err
 	}
-	var de []DirEntry
+	de := make([]DirEntry, 0, len(entries))
 	for _, entry := range entries {
-		de = append(de, DirEntry{
-			Name:        entry.Name(),
-			Permissions: entry.Type().String(),
-		})
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		typ := entry.Type()
+		d := DirEntry{
+			Name:    entry.Name(),
+			IsDir:   typ.IsDir(),
+			IsLink:  typ&fs.ModeSymlink != 0,
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+			Mode:    info.Mode(),
+		}
+		if d.IsLink {
+			if target, err := os.Readlink(filepath.Join(fullPath, d.Name)); err == nil {
+				d.Target = target
+			}
+		}
+		de = append(de, d)
 	}
 	return de, nil
 }

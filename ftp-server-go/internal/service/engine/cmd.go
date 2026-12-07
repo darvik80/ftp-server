@@ -155,4 +155,19 @@ func ReplyByCode(code FtpCode) Reply {
 	}
 }
 
+func ReplyByCodeAndMsg(code FtpCode, msg string) Reply {
+	return Reply{
+		Code:     code,
+		Messages: []string{msg},
+	}
+}
+
+func ReplyByCodeAndMsgAndBody(code FtpCode, msg string, body []string) Reply {
+	return Reply{
+		Code:     code,
+		Messages: []string{msg},
+		Body:     body,
+	}
+}
+
 type FtpHandler func(ctx context.Context, s *Session, args []string) Decision

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"ftp-server-go/internal/config"
-	logger "ftp-server-go/internal/log"
 	"ftp-server-go/internal/service"
 	"ftp-server-go/internal/service/engine"
 	"io"
@@ -17,23 +16,19 @@ import (
 	"time"
 )
 
-type replyCode int
-
-const (
-	codeServiceReady   replyCode = 220
-	codeSyntaxError    replyCode = 500
-	codeNotImplemented replyCode = 502
-)
-
 type server struct {
 	cfg    *config.ServerConfig
 	engine engine.Engine
+	logS   *slog.Logger
+	logC   *slog.Logger
 }
 
-func NewServer(cfg *config.Config, e engine.Engine) service.Service {
+func NewServer(log *slog.Logger, cfg *config.Config, e engine.Engine) service.Service {
 	return &server{
 		cfg:    &cfg.Server,
 		engine: e,
+		logS:   log.With("logger", "ftp-server"),
+		logC:   log.With("logger", "ftp-client"),
 	}
 }
 
@@ -42,10 +37,9 @@ func (s *server) Name() string {
 }
 
 func (s *server) Run(ctx context.Context) error {
-	log := logger.FromContextNamed(ctx, "ftp-server")
 	var lc net.ListenConfig
 
-	log.Info("tcp: listening", slog.String("address", s.cfg.Address), slog.Int("port", s.cfg.Port))
+	s.logS.Info("tcp: listening", slog.String("address", s.cfg.Address), slog.Int("port", s.cfg.Port))
 
 	l, err := lc.Listen(ctx, "tcp", s.cfg.Address+":"+strconv.Itoa(s.cfg.Port))
 	if err != nil {
@@ -54,7 +48,7 @@ func (s *server) Run(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
-		log.Info("tcp: closing listener...")
+		s.logS.Info("tcp: closing listener...")
 		l.Close()
 	}()
 
@@ -85,9 +79,9 @@ func (s *server) Run(ctx context.Context) error {
 		}(conn)
 	}
 
-	log.Info("tcp: waiting for active connections to complete...")
+	s.logS.Info("tcp: waiting for active connections to complete...")
 	connWG.Wait()
-	log.Info("tcp: all connections closed.")
+	s.logS.Info("tcp: all connections closed.")
 
 	return nil
 }
@@ -97,9 +91,8 @@ func (s *server) Stop(ctx context.Context) error {
 }
 
 func (s *server) handleConnection(ctx context.Context, c net.Conn) {
-	log := logger.FromContextNamed(ctx, "ftp-client")
 	defer func() {
-		log.Info("tcp: client disconnected", slog.String("address", c.RemoteAddr().String()))
+		s.logC.Info("tcp: client disconnected", slog.String("address", c.RemoteAddr().String()))
 		_ = c.Close()
 	}()
 
@@ -113,10 +106,12 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 		}
 	}()
 
-	log.Info("tcp: client connected", slog.String("address", c.RemoteAddr().String()))
+	s.logC.Info("tcp: client connected", slog.String("address", c.RemoteAddr().String()))
 
-	sess := s.engine.OpenSession(c.RemoteAddr().String())
-	s.engine.Greet(sess)
+	sess := s.engine.OpenSession(c.LocalAddr().String(), c.RemoteAddr().String())
+	// Клиент, ушедший между PASV и командой передачи, не должен оставить
+	// слушать сокет.
+	defer sess.CloseData()
 
 	br := bufio.NewReaderSize(c, 2048)
 	if err := s.reply(c, s.engine.Greet(sess)); err != nil {
@@ -126,7 +121,7 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 	for {
 		err := c.SetReadDeadline(time.Now().Add(time.Duration(s.cfg.IdleTimeout) * time.Second))
 		if err != nil {
-			log.Error("ftp: set read deadline", slog.Any("err", err))
+			s.logC.Error("ftp: set read deadline", slog.Any("err", err))
 			return
 		}
 		line, err := br.ReadString('\n')
@@ -138,15 +133,15 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 					Code:     engine.FTPCodeSyntaxErrorCommandNotRecognized,
 					Messages: []string{"command line too long"},
 				})
-				log.Warn("ftp: command line too long", slog.Int("bytes", len(line)))
+				s.logC.Warn("ftp: command line too long", slog.Int("bytes", len(line)))
 			case errors.Is(err, io.EOF):
-				log.Info("ftp: client closed the connection")
+				s.logC.Info("ftp: client closed the connection")
 			case ctx.Err() != nil:
-				log.Info("ftp: session interrupted by shutdown")
+				s.logC.Info("ftp: session interrupted by shutdown")
 			case errors.As(err, &ne) && ne.Timeout():
-				log.Info("ftp: idle timeout")
+				s.logC.Info("ftp: idle timeout")
 			default:
-				log.Error("ftp: read failed", slog.Any("err", err))
+				s.logC.Error("ftp: read failed", slog.Any("err", err))
 			}
 			return
 		}
@@ -162,9 +157,26 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 			continue
 		}
 
-		log.Debug("ftp: command", slog.String("cmd", cmd))
+		s.logC.Debug("ftp: command", slog.String("cmd", cmd))
 		d := s.engine.Exec(ctx, sess, cmd)
 		if err := s.reply(c, d.Reply); err != nil {
+			return
+		}
+
+		// Transfer != nil означает, что первый ответ уже ушёл клиенту: теперь
+		// обязательна вторая строка — итог передачи после закрытия канала.
+		if d.Transfer != nil {
+			res := s.engine.RunTransfer(ctx, sess, d.Transfer)
+			if res.Err != nil {
+				s.logC.Warn("ftp: data transfer failed",
+					slog.String("cmd", sess.LastCommand), slog.Any("err", res.Err))
+			}
+			if err := s.reply(c, s.engine.CompleteTransfer(ctx, sess, res)); err != nil {
+				return
+			}
+		}
+
+		if d.Close {
 			return
 		}
 	}
@@ -209,6 +221,9 @@ func (s *server) reply(w io.Writer, reply engine.Reply) error {
 	}
 	builder.WriteString("\r\n")
 
-	_, err := w.Write([]byte(builder.String()))
+	str := builder.String()
+	_, err := w.Write([]byte(str))
+	s.logC.Debug("ftp: reply", slog.String("reply", str))
+
 	return err
 }

@@ -1,12 +1,5 @@
 package engine
 
-import "io"
-
-type DataStream struct {
-	Out io.ReadCloser  // RETR, LIST, NLST
-	In  io.WriteCloser // STOR, APPE
-}
-
 type TransferStatus int
 
 const (

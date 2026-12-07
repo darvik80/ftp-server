@@ -53,16 +53,16 @@ func run(ctx context.Context) error {
 	}
 	acc := account.New(accRepo)
 	for _, a := range cfg.Accounts.Users {
-		if err := acc.Register(ctx, a.Username, a.Password); err != nil {
+		if err := acc.Register(ctx, a.Username, a.Password); err != nil && !errors.Is(err, account.ErrUserAlreadyExists) {
 			return fmt.Errorf("create account: %w", err)
 		}
 	}
 
 	fs := filesystem.New(cfg)
 
-	e := engine.NewDefaultEngine(acc, fs)
+	e := engine.NewDefaultEngine(cfg, acc, fs)
 	e.RegisterCommands()
-	s := server.NewServer(cfg, e)
+	s := server.NewServer(logger, cfg, e)
 
 	g.Go(func() error {
 		return s.Run(gCtx)

@@ -44,11 +44,14 @@ func (e *defEngine) handlePORT(ctx context.Context, s *Session, args []string) D
 		}
 	}
 
+	// PORT только запоминается: подключение к клиенту делается на команде
+	// передачи, иначе адрес устареет, а сокет будет висеть открытым.
 	s.Data = &DataEndpoint{
 		Mode: DataActive,
 		Ip:   ip,
 		Port: port,
 	}
+	s.setListener(nil)
 
 	return Decision{
 		Reply: ReplyByCode(FTPCodeCommandCompleted),
@@ -62,20 +65,52 @@ func (e *defEngine) handlePASV(ctx context.Context, s *Session, args []string) D
 		}
 	}
 
-	ip, port, err := parsePortArg(args[0])
+	// Публичный адрес из конфига важнее локального: за NAT listener слушает
+	// внутренний интерфейс, а клиенту нужно отправить внешний.
+	ip := e.ip
+	if ip == nil {
+		ip = s.Local
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		// 227 умеет описывать только IPv4; для IPv6 нужен EPSV (rfc 2428).
+		return Decision{
+			Reply: Reply{
+				Code:     FTPCodeCommandNotImplemented,
+				Messages: []string{"Passive mode without an IPv4 address requires EPSV"},
+			},
+		}
+	}
+
+	// Сокет поднимается до ответа: 227 уходит только когда слушать реально есть
+	// где, иначе клиент пойдёт подключаться в никуда.
+	ln, err := e.listenPassive()
 	if err != nil {
 		return Decision{
-			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+			Reply: ReplyByCode(FTPCodeDataConnectionUnavailable),
+		}
+	}
+
+	_, port, err := passiveAddr(ln)
+	if err != nil {
+		_ = ln.Close()
+		return Decision{
+			Reply: ReplyByCode(FTPCodeDataConnectionUnavailable),
 		}
 	}
 
 	s.Data = &DataEndpoint{
-		Mode: DataActive,
+		Mode: DataPassive,
 		Ip:   ip,
 		Port: port,
 	}
+	s.setListener(ln)
 
 	return Decision{
-		Reply: ReplyByCode(FTPCodeCommandCompleted),
+		Reply: Reply{
+			Code: FTPCodePassiveMode,
+			Messages: []string{fmt.Sprintf("Entering Passive Mode (%d,%d,%d,%d,%d,%d).",
+				ip4[0], ip4[1], ip4[2], ip4[3], port>>8, port&0xff)},
+		},
 	}
 }

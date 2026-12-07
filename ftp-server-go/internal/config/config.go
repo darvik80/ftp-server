@@ -19,12 +19,20 @@ type LoggerConfig struct {
 }
 
 type ServerConfig struct {
-	PublicIp    string `json:"public_ip"`
-	Address     string `json:"address"`
-	Port        int    `json:"port"`
-	ReadBuffer  int    `json:"read_buffer"`
-	IdleTimeout int    `json:"idle_timeout"`
-	MaxSessions int    `json:"max_sessions"`
+	PublicIp    string `json:"public_ip" mapstructure:"public_ip"`
+	Address     string `json:"address" mapstructure:"address"`
+	Port        int    `json:"port" mapstructure:"port"`
+	ReadBuffer  int    `json:"read_buffer" mapstructure:"read_buffer"`
+	IdleTimeout int    `json:"idle_timeout" mapstructure:"idle_timeout"`
+	MaxSessions int    `json:"max_sessions" mapstructure:"max_sessions"`
+
+	// Канал данных: таймауты в секундах и диапазон портов для PASV.
+	// PassiveFrom/PassiveTo равны нулю — ядро выбирает ephemeral-порт.
+	PassiveFrom       int `json:"passive_from" mapstructure:"passive_from"`
+	PassiveTo         int `json:"passive_to" mapstructure:"passive_to"`
+	DataDialTimeout   int `json:"data_dial_timeout" mapstructure:"data_dial_timeout"`
+	DataAcceptTimeout int `json:"data_accept_timeout" mapstructure:"data_accept_timeout"`
+	DataIoTimeout     int `json:"data_io_timeout" mapstructure:"data_io_timeout"`
 }
 
 type FilesystemConfig struct {
@@ -54,12 +62,17 @@ type Config struct {
 
 func setDefaults() {
 	// FTP Server
-	viper.SetDefault("server.public_address", "")
+	viper.SetDefault("server.public_ip", "")
 	viper.SetDefault("server.address", "127.0.0.1")
 	viper.SetDefault("server.port", 2121)
 	viper.SetDefault("server.read_buffer", 1024)
 	viper.SetDefault("server.idle_timeout", 60)
 	viper.SetDefault("server.max_sessions", 10)
+	viper.SetDefault("server.passive_from", 0)
+	viper.SetDefault("server.passive_to", 0)
+	viper.SetDefault("server.data_dial_timeout", 5)
+	viper.SetDefault("server.data_accept_timeout", 30)
+	viper.SetDefault("server.data_io_timeout", 60)
 
 	// Logger
 	viper.SetDefault("logger.level", "info")
