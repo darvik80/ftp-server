@@ -4,11 +4,11 @@
 не протокол. Источник истины по протоколу — `docs/` (92 RFC) и `docs/kb/` (сводные
 требования по шагам дорожной карты).
 
-## Заглушки
+## Реализации
 
 | Реализация | Стек | Точка входа | Сборка |
 |---|---|---|---|
-| `ftp-server-go/` | Go 1.27 | `main.go` | `go run .` |
+| `ftp-server-go/` | Go 1.27, viper + GORM/SQLite | `main.go` | `go run .` |
 | `ftp-server-java/` | Spring Boot 4.2.0, Java 25, Maven | `FtpServerApplication.java` | `mvn spring-boot:run` |
 | `ftp-server-cpp/` | C++23, Boost 1.91 (Conan 2), CMake | `src/main.cpp` | `conan install . --build=missing -s compiler.cppstd=23` + `cmake --preset conan-release` |
 | `ftp-server-rust/` | Rust, edition 2024 | `src/main.rs` | `cargo run` |
@@ -16,6 +16,14 @@
 
 Команды выполняются из каталога соответствующего подпроекта. Каркасы служат
 отправной точкой для реализации общей дорожной карты.
+
+`ftp-server-go/` ушла дальше остальных: в ней реализована часть шага 1 (управляющее
+соединение, handshake, `LIST`, `PWD`/`CWD`/`CDUP`, `TYPE`/`MODE`/`STRU`, активный и
+пассивный режимы) и есть тесты — `go test ./internal/...`. Команд передачи файлов пока
+нет. Файл конфигурации необязателен: значения берутся из дефолтов и переменных
+окружения, полный набор ключей — [config.example.json](ftp-server-go/config.example.json).
+Состояние по шагам дорожной карты — матрица соответствия в
+[docs/kb/requirements.md](docs/kb/requirements.md).
 
 Python-заглушка не открывает сокеты и не реализует FTP: она читает настройки и
 печатает область шага 1. Установка пакетов не нужна. Значения порта `2121` и корня

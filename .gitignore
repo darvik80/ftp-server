@@ -12,8 +12,7 @@ target/
 CMakeUserPresets.cmake
 
 # IDE
-.idea/workspace.xml
-.idea/usage.settings.xml
+.idea/
 .vscode/
 
 # Runtime data
