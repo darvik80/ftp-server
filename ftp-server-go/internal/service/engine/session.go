@@ -1,5 +1,7 @@
 package engine
 
+import "net"
+
 type AuthState int
 
 const (
@@ -24,7 +26,7 @@ type Representation struct {
 
 type DataEndpoint struct {
 	Mode DataMode
-	Host string
+	Ip   net.IP
 	Port int
 }
 

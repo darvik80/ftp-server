@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"ftp-server-go/internal/config"
 	"ftp-server-go/internal/service/engine/account"
+	"ftp-server-go/internal/service/engine/filesystem"
+	"net"
 	"strings"
 )
 
@@ -12,14 +15,18 @@ type defEngine struct {
 	cmd     map[string]FtpHandler
 	authCmd map[string]FtpHandler
 
+	ip  net.IP
 	acc account.Accounts
+	fs  filesystem.Filesystem
 }
 
-func NewDefaultEngine(acc account.Accounts) Engine {
+func NewDefaultEngine(cfg *config.Config, acc account.Accounts, fs filesystem.Filesystem) Engine {
 	return &defEngine{
 		cmd:     map[string]FtpHandler{},
 		authCmd: make(map[string]FtpHandler),
 		acc:     acc,
+		fs:      fs,
+		ip:      net.ParseIP(cfg.Server.PublicIp),
 	}
 }
 
@@ -30,6 +37,9 @@ func (e *defEngine) RegisterCommands() {
 	e.cmd["HELP"] = e.handleHELP
 
 	// команды доступные после авторизации
+	e.authCmd["PORT"] = e.handlePORT
+	e.authCmd["PASV"] = e.handlePASV
+	e.authCmd["LIST"] = e.handleLIST
 }
 
 func (e *defEngine) OpenSession(remote string) *Session {
@@ -59,8 +69,12 @@ func (e *defEngine) Exec(ctx context.Context, s *Session, line string) Decision 
 	}()
 
 	if handler, ok := e.cmd[cmd]; ok {
-		return Decision{
-			Reply: handler(ctx, s, args),
+		return handler(ctx, s, args)
+	}
+
+	if s.Auth == AuthOK {
+		if handler, ok := e.cmd[cmd]; ok {
+			return handler(ctx, s, args)
 		}
 	}
 	return Decision{

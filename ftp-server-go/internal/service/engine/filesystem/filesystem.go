@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"ftp-server-go/internal/config"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,9 +35,9 @@ type filesystem struct {
 	root string
 }
 
-func New(root string) Filesystem {
+func New(cfg *config.Config) Filesystem {
 	return &filesystem{
-		root: root,
+		root: cfg.Filesystem.Root,
 	}
 }
 

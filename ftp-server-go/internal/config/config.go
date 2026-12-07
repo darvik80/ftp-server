@@ -1,6 +1,8 @@
 package config
 
 import (
+	"path/filepath"
+
 	"github.com/spf13/viper"
 )
 
@@ -17,28 +19,37 @@ type LoggerConfig struct {
 }
 
 type ServerConfig struct {
-	PublicAddress string `json:"public_address"`
-	Address       string `json:"address"`
-	Port          int    `json:"port"`
-	ReadBuffer    int    `json:"read_buffer"`
-	IdleTimeout   int    `json:"idle_timeout"`
-	MaxSessions   int    `json:"max_sessions"`
+	PublicIp    string `json:"public_ip"`
+	Address     string `json:"address"`
+	Port        int    `json:"port"`
+	ReadBuffer  int    `json:"read_buffer"`
+	IdleTimeout int    `json:"idle_timeout"`
+	MaxSessions int    `json:"max_sessions"`
 }
 
-type AccountConfig struct {
+type FilesystemConfig struct {
+	Root string `json:"root"`
+}
+
+type User struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
 
+type AccountsConfig struct {
+	Users []User `json:"users"`
+}
+
 type DatabaseConfig struct {
-	Uri      string          `json:"db_uri"`
-	Accounts []AccountConfig `json:"accounts"`
+	Uri string `json:"db_uri"`
 }
 
 type Config struct {
-	Server   ServerConfig   `json:"server"`
-	Logger   LoggerConfig   `json:"logger"`
-	Database DatabaseConfig `json:"database"`
+	Server     ServerConfig     `json:"server"`
+	Logger     LoggerConfig     `json:"logger"`
+	Database   DatabaseConfig   `json:"database"`
+	Accounts   AccountsConfig   `json:"accounts"`
+	Filesystem FilesystemConfig `json:"filesystem"`
 }
 
 func setDefaults() {
@@ -58,6 +69,13 @@ func setDefaults() {
 
 	// Data
 	viper.SetDefault("database.uri", "data.db")
+
+	// File
+	absRoot, err := filepath.Abs(filepath.Dir("./files"))
+	if err != nil {
+		panic(err)
+	}
+	viper.SetDefault("filesystem.root", absRoot)
 }
 
 func LoadConfig() (*Config, error) {

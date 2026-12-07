@@ -155,4 +155,4 @@ func ReplyByCode(code FtpCode) Reply {
 	}
 }
 
-type FtpHandler func(ctx context.Context, s *Session, args []string) Reply
+type FtpHandler func(ctx context.Context, s *Session, args []string) Decision

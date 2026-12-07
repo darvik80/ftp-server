@@ -8,6 +8,7 @@ import (
 	"ftp-server-go/internal/log"
 	"ftp-server-go/internal/service/engine"
 	"ftp-server-go/internal/service/engine/account"
+	"ftp-server-go/internal/service/engine/filesystem"
 	"ftp-server-go/internal/service/server"
 	"ftp-server-go/internal/store"
 	"ftp-server-go/internal/store/repository"
@@ -51,13 +52,15 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("auto migrate: %w", err)
 	}
 	acc := account.New(accRepo)
-	for _, a := range cfg.Database.Accounts {
+	for _, a := range cfg.Accounts.Users {
 		if err := acc.Register(ctx, a.Username, a.Password); err != nil {
 			return fmt.Errorf("create account: %w", err)
 		}
 	}
 
-	e := engine.NewDefaultEngine(acc)
+	fs := filesystem.New(cfg)
+
+	e := engine.NewDefaultEngine(acc, fs)
 	e.RegisterCommands()
 	s := server.NewServer(cfg, e)
 
