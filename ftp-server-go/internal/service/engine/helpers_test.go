@@ -4,18 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"ftp-server-go/internal/service/engine/account"
-	"ftp-server-go/internal/service/engine/filesystem"
 	"io"
 	"net"
 	"path"
 	"strings"
 	"testing"
 	"time"
+
+	"ftp-server-go/internal/service/engine/account"
+	"ftp-server-go/internal/service/engine/filesystem"
 )
 
-// errNotImplemented отсекает методы filesystem, которых в этом шаге нет: тесты
-// не должны молча проходить по пути, который ещё не написан.
 var errNotImplemented = errors.New("not implemented at this step")
 
 var errNoSuchFile = errors.New("no such file or directory")
@@ -489,7 +488,8 @@ type closeReader struct {
 }
 
 func (c *closeReader) Read(p []byte) (int, error) { return c.r.Read(p) }
-func (c *closeReader) Close() error               { c.closed = true; return nil }
+
+func (c *closeReader) Close() error { c.closed = true; return nil }
 
 type closeWriter struct {
 	w      io.Writer
@@ -502,4 +502,22 @@ func (c *closeWriter) Write(p []byte) (int, error) {
 	}
 	return c.w.Write(p)
 }
+
 func (c *closeWriter) Close() error { c.closed = true; return nil }
+
+func readAll(t *testing.T, r io.ReadCloser) string {
+	t.Helper()
+	defer r.Close()
+
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("чтение источника передачи: %v", err)
+	}
+	return string(b)
+}
+
+// withActiveData делает вид, что PORT отправлен: сокет подключается только на
+// передаче, поэтому для проверки кодов достаточно адреса.
+func withActiveData(s *Session) {
+	s.Data = &DataEndpoint{Mode: DataActive, Ip: net.ParseIP("127.0.0.1"), Port: 1}
+}
