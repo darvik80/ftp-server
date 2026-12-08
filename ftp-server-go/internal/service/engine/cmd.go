@@ -1,6 +1,9 @@
 package engine
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 type FtpCode int
 
@@ -168,6 +171,26 @@ func ReplyByCodeAndMsgAndBody(code FtpCode, msg string, body []string) Reply {
 		Messages: []string{msg},
 		Body:     body,
 	}
+}
+
+// quotePath оформляет путь внутри ответа по §4.2: ограничительные кавычки,
+// кавычка внутри имени удваивается. Нужно командам, которые отдают путь текстом
+// (257 у PWD и MKD, 250 у CWD, 250 у RNTO): без кавычек клиент, ищущий конец
+// поля, забирает вместе с путём остаток строки.
+func quotePath(p string) string {
+	return "\"" + strings.ReplaceAll(p, "\"", "\"\"") + "\""
+}
+
+// modeName — имя типа представления для текста ответа: §4.2.2 приводит 150 в
+// форме «Opening ASCII mode data connection for …», и по этой строке видно,
+// работает ли конвертация концов строк, не вскрывая содержимое канала. Нужна и
+// файловым командам, и списку каталога, поэтому лежит со словами ответа.
+func (e *defEngine) modeName(s *Session) string {
+	if s.Repr.Type == 'A' {
+		return "ASCII"
+	}
+
+	return "BINARY"
 }
 
 type FtpHandler func(ctx context.Context, s *Session, args []string) Decision

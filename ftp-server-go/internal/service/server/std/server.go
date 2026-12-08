@@ -1,4 +1,4 @@
-package server
+package std
 
 import (
 	"bufio"
@@ -7,6 +7,7 @@ import (
 	"ftp-server-go/internal/config"
 	"ftp-server-go/internal/service"
 	"ftp-server-go/internal/service/engine"
+	"ftp-server-go/internal/service/protocol"
 	"io"
 	"log/slog"
 	"net"
@@ -15,6 +16,10 @@ import (
 	"sync"
 	"time"
 )
+
+// shutdownGrace — запас на дозапись перед принудительным закрытием сокета
+// остановленного процесса.
+const shutdownGrace = 2 * time.Second
 
 type server struct {
 	cfg    *config.ServerConfig
@@ -101,7 +106,14 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = c.Close()
+			// Просроченный дедлайн, а не Close: чтение возвращается, сторона
+			// записи остаётся живой, и цикл успевает отдать прощальный 421,
+			// которого RFC 959 §4.2.2 требует от сервера. CloseRead на Windows
+			// зависшее чтение не будит — ответ пришёл бы только по простою.
+			_ = c.SetReadDeadline(time.Now())
+			// Принудительное закрытие — страховка: из записи в мёртвый сокет
+			// дедлайн не выводит, а Wait по соединениям должен вернуться.
+			time.AfterFunc(shutdownGrace, func() { _ = c.Close() })
 		case <-done:
 		}
 	}()
@@ -113,7 +125,16 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 	// слушать сокет.
 	defer sess.CloseData()
 
-	br := bufio.NewReaderSize(c, 2048)
+	// Копия идёт в своей goroutine, иначе поток команд встанет вместе с ней и
+	// ABOR до сервера не дойдёт. Уходя, соединение обязало бы её разорвать и
+	// дождаться: CloseData ниже закрывает listener, который передача ещё держит.
+	var xfer sync.WaitGroup
+	defer func() {
+		s.engine.AbortTransfer(sess)
+		xfer.Wait()
+	}()
+
+	br := bufio.NewReaderSize(c, protocol.MaxCommandBytes)
 	if err := s.reply(c, s.engine.Greet(sess)); err != nil {
 		return
 	}
@@ -124,7 +145,11 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 			s.logC.Error("ftp: set read deadline", slog.Any("err", err))
 			return
 		}
-		line, err := br.ReadString('\n')
+		// ReadSlice, а не ReadString: второй добирает результат за пределы
+		// буфера, поэтому строка без разделителя росла бы до свободной памяти,
+		// а «command line too long» не наступал бы вовсе.
+		chunk, err := br.ReadSlice('\n')
+		line := string(chunk)
 		if err != nil {
 			var ne net.Error
 			switch {
@@ -136,6 +161,8 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 				s.logC.Warn("ftp: command line too long", slog.Int("bytes", len(line)))
 			case errors.Is(err, io.EOF):
 				s.logC.Info("ftp: client closed the connection")
+			// Проверяется до ветки таймаута: остановка будит чтение именно
+			// просроченным дедлайном.
 			case ctx.Err() != nil:
 				s.logC.Info("ftp: session interrupted by shutdown")
 				_ = s.reply(c, s.engine.CloseSession(sess, engine.CloseShutdown))
@@ -151,7 +178,7 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 		// NVT ASCII допускает телеНет-команды в том же потоке (RFC 854), а
 		// RFC 959 требует от сервера их игнорировать: клиент или промежуточный
 		// прокси дописывает «IAC WILL ECHO» в строку команды.
-		cmd := strings.TrimRight(stripTelnetIAC(line), "\r\n")
+		cmd := strings.TrimRight(protocol.StripTelnetIAC(line), "\r\n")
 		if cmd == "" {
 			if err := s.reply(c, engine.Reply{
 				Code:     engine.FTPCodeSyntaxErrorInParameters,
@@ -165,20 +192,38 @@ func (s *server) handleConnection(ctx context.Context, c net.Conn) {
 		s.logC.Debug("ftp: command", slog.String("cmd", cmd))
 		d := s.engine.Exec(ctx, sess, cmd)
 		if err := s.reply(c, d.Reply); err != nil {
+			// 150 не ушёл, канал не откроется и RunTransfer не вызовется: файлы
+			// передачи закрываются здесь, иначе дескриптор останется висеть.
+			if d.Transfer != nil {
+				d.Transfer.Discard()
+			}
+
 			return
 		}
 
 		// Transfer != nil означает, что первый ответ уже ушёл клиенту: теперь
-		// обязательна вторая строка — итог передачи после закрытия канала.
+		// обязательна вторая строка — итог передачи после закрытия канала. Она
+		// пишется из goroutine копии, а поток команд тем временем читается: только
+		// так ABOR заставает передачу, а не приходит после неё.
 		if d.Transfer != nil {
-			res := s.engine.RunTransfer(ctx, sess, d.Transfer)
-			if res.Err != nil {
-				s.logC.Warn("ftp: data transfer failed",
-					slog.String("cmd", sess.LastCommand), slog.Any("err", res.Err))
-			}
-			if err := s.reply(c, s.engine.CompleteTransfer(ctx, sess, res)); err != nil {
-				return
-			}
+			xfer.Add(1)
+			go func(t *engine.Transfer) {
+				defer xfer.Done()
+
+				res := s.engine.RunTransfer(ctx, sess, t)
+				if res.Err != nil {
+					s.logC.Warn("ftp: data transfer failed",
+						slog.String("cmd", cmd), slog.Any("err", res.Err))
+				}
+
+				err := s.replyAll(c, s.engine.CompleteTransfer(ctx, sess, res))
+				// Слот освобождается после записи: следующая команда может быть
+				// прочитана параллельно, но исполнится только когда итог ушёл.
+				t.End()
+				if err != nil {
+					s.logC.Warn("ftp: transfer reply failed", slog.String("cmd", cmd), slog.Any("err", err))
+				}
+			}(d.Transfer)
 		}
 
 		if d.Close {
@@ -197,49 +242,27 @@ func acquire(ctx context.Context, guard chan struct{}) bool {
 }
 
 func (s *server) reply(w io.Writer, reply engine.Reply) error {
-	var builder strings.Builder
-	code := strconv.Itoa(int(reply.Code))
-
-	lines := reply.Messages
-	if len(lines) == 0 {
-		lines = []string{engine.MsgByCode(reply.Code)}
+	b := protocol.FormatReply(reply)
+	if len(b) == 0 {
+		// Молчание ABOR посередине передачи: писать нечего, и пустая запись не
+		// должна выглядеть как оборванное соединение.
+		return nil
 	}
+	s.logC.Debug("ftp: reply", slog.String("reply", string(b)))
 
-	// Многострочность определяется не только Body: RFC 959 §4.2 требует, чтобы
-	// каждое продолжение начиналось с кода и дефиса. Иначе первой строки нет
-	// вовсе, и клиент не видит начала ответа.
-	multi := len(lines) > 1 || len(reply.Body) > 0
+	_, err := w.Write(b)
+	return err
+}
 
-	for _, line := range lines {
-		builder.WriteString(code)
-		if multi {
-			builder.WriteString("-")
-		} else {
-			builder.WriteString(" ")
-		}
-		builder.WriteString(line)
-		builder.WriteString("\r\n")
+// replyAll отдаёт группу ответов одной записью: пару 426 + 226 из RFC 959 §4.1.2
+// клиент должен получить целиком и в этом порядке.
+func (s *server) replyAll(w io.Writer, replies []engine.Reply) error {
+	b := protocol.FormatReplies(replies)
+	if len(b) == 0 {
+		return nil
 	}
+	s.logC.Debug("ftp: reply", slog.String("reply", string(b)))
 
-	for _, b := range reply.Body {
-		// Строки данных FEAT и HELP — ровно с одним ведущим пробелом.
-		builder.WriteString(" ")
-		builder.WriteString(b)
-		builder.WriteString("\r\n")
-	}
-
-	// Терминатор «<code> End» нужен только многострочному ответу, и принадлежит
-	// он, а не ответу целиком: каждая строка уже оканчивается на <CRLF> (§4.2),
-	// иначе однозначное сообщение получает пустую строку хвостом, и клиент,
-	// читающий ответы построчно, принимает её за начало следующего.
-	if multi {
-		builder.WriteString(code)
-		builder.WriteString(" End\r\n")
-	}
-
-	str := builder.String()
-	_, err := w.Write([]byte(str))
-	s.logC.Debug("ftp: reply", slog.String("reply", str))
-
+	_, err := w.Write(b)
 	return err
 }

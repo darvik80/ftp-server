@@ -170,7 +170,7 @@ func TestRunTransferFailures(t *testing.T) {
 		if res.Status != TransferConnFailed {
 			t.Errorf("Status = %d (%v), want TransferConnFailed", res.Status, res.Err)
 		}
-		wantCode(t, "итог неудачной передачи", Decision{Reply: e.CompleteTransfer(ctx, s, res)}, FTPCodeDataConnectionUnavailable)
+		wantCodes(t, "итог неудачной передачи", e.CompleteTransfer(ctx, s, res), FTPCodeDataConnectionUnavailable)
 	})
 
 	t.Run("пассивный сокет потерян", func(t *testing.T) {
@@ -250,7 +250,92 @@ func TestListPipeline(t *testing.T) {
 	}
 
 	final := e.CompleteTransfer(ctx, s, res)
-	if final.Code != FTPCodeDataConnectionClosed {
-		t.Errorf("итог = %d, want 226", final.Code)
+	wantCodes(t, "итог LIST", final, FTPCodeDataConnectionClosed)
+}
+
+// TestExecABORDuringTransfer — §4.1.2, случай «передача идёт». Копия стоит на
+// канале данных (клиент подключился к 227 и молчит), и в этот момент приходит
+// ABOR: команда обязана дойти до движка, оборвать копию закрытием сокета и отдать
+// финальный ответ потоку передачи — парой «426» и следом «226».
+func TestExecABORDuringTransfer(t *testing.T) {
+	e, fsys, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+	mustLogin(t, e, s, "ivan", "se cret")
+
+	wantCode(t, "TYPE I", e.Exec(ctx, s, "TYPE I"), FTPCodeCommandCompleted)
+	wantCode(t, "PASV", e.Exec(ctx, s, "PASV"), FTPCodePassiveMode)
+	d := e.Exec(ctx, s, "STOR /in.bin")
+	wantCode(t, "STOR /in.bin", d, FTPCodeFileStatusOk)
+	if d.Transfer == nil {
+		t.Fatal("STOR без Transfer: прерывать нечего")
+	}
+
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Data.Port)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("клиент не подключился к 227: %v", err)
+	}
+	defer c.Close()
+
+	// Копия в своей goroutine — как её держит транспорт. Пока она не вышла,
+	// данные в канал не пишутся, поэтому исход один: ABOR закрыл сокет.
+	ack := make(chan []Reply, 1)
+	go func() {
+		res := e.RunTransfer(ctx, s, d.Transfer)
+		rs := e.CompleteTransfer(ctx, s, res)
+		d.Transfer.End()
+		ack <- rs
+	}()
+
+	abor := e.Exec(ctx, s, "ABOR")
+	if abor.Reply.Code != 0 {
+		t.Errorf("ABOR во время передачи ответил %d, want молчание: итог даёт поток копии", abor.Reply.Code)
+	}
+
+	select {
+	case rs := <-ack:
+		wantCodes(t, "итог прерванной передачи", rs,
+			FTPCodeConnectionClosed, FTPCodeDataConnectionClosed)
+	case <-time.After(5 * time.Second):
+		t.Fatal("копия не вышла: ABOR не закрыл канал данных")
+	}
+
+	// Слот свободен: следующий ABOR относится к уже завершившемуся переносу и
+	// подтверждается сам (§4.1.2, случай «передачи нет»).
+	wantCode(t, "ABOR после передачи", e.Exec(ctx, s, "ABOR"), FTPCodeDataConnectionClosed)
+	if got := fsys.content("/in.bin"); got != "" {
+		t.Errorf("прерванная передача приняла %q, want пусто", got)
+	}
+}
+
+// TestExecWaitsForActiveTransfer — между началом передачи и её итогом другие
+// команды не исполняются: §4.1.2 ставит 226/426 раньше следующего ответа, поэтому
+// поток команд ждёт освобождения слота. ABOR этим ожиданием не связан — иначе он
+// пришёл бы уже после конца копии.
+func TestExecWaitsForActiveTransfer(t *testing.T) {
+	e, fsys, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+	mustLogin(t, e, s, "ivan", "se cret")
+	fsys.mkFile("/a.txt", "x")
+	withActiveData(s)
+
+	d := e.Exec(ctx, s, "RETR /a.txt")
+	wantCode(t, "RETR /a.txt", d, FTPCodeFileStatusOk)
+
+	next := make(chan Decision, 1)
+	go func() { next <- e.Exec(ctx, s, "NOOP") }()
+	select {
+	case dd := <-next:
+		t.Fatalf("NOOP исполнился до конца передачи: код %d", dd.Reply.Code)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	d.Transfer.End()
+	select {
+	case dd := <-next:
+		wantCode(t, "NOOP после End", dd, FTPCodeCommandCompleted)
+	case <-time.After(2 * time.Second):
+		t.Fatal("End не снял ожидание со следующей команды")
 	}
 }

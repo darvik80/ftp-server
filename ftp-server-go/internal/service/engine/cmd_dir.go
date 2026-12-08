@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"ftp-server-go/internal/service/engine/filesystem"
 	"io"
 	"strconv"
@@ -17,27 +16,42 @@ const (
 )
 
 func formatList(entries []filesystem.DirEntry) io.ReadCloser {
-	return io.NopCloser(&listReader{entries: entries})
+	return io.NopCloser(&entryReader{entries: entries, render: renderLS})
 }
 
-// listReader отдаёт по одной отрисованной строке, чтобы листинг каталога
-// не материализовался в памяти соединения.
-type listReader struct {
+// formatNames — NLST (§4.1.2): по одному имени в строке, без прав и размеров.
+// Формат списка имён определён в RFC строго, поэтому управляющие символы
+// заменяются так же, как в LIST: имя с CRLF внутри добавило бы в список запись,
+// которой нет на диске.
+func formatNames(entries []filesystem.DirEntry) io.ReadCloser {
+	return io.NopCloser(&entryReader{entries: entries, render: renderName})
+}
+
+func renderName(e filesystem.DirEntry) string {
+	return lsName(e.Name) + "\r\n"
+}
+
+// entryReader отдаёт по одной отрисованной строке, чтобы список каталога не
+// материализовался в памяти соединения: каталог может быть огромным, а канал
+// данных пишется потоком.
+type entryReader struct {
 	entries []filesystem.DirEntry
+	render  func(filesystem.DirEntry) string
 	next    string
 	i       int
 }
 
-func (r *listReader) Read(p []byte) (int, error) {
+func (r *entryReader) Read(p []byte) (int, error) {
 	for r.next == "" {
 		if r.i >= len(r.entries) {
 			return 0, io.EOF
 		}
-		r.next = renderLS(r.entries[r.i])
+		r.next = r.render(r.entries[r.i])
 		r.i++
 	}
 	n := copy(p, r.next)
 	r.next = r.next[n:]
+
 	return n, nil
 }
 
@@ -128,11 +142,37 @@ func (e *defEngine) handleLIST(ctx context.Context, s *Session, args []string) D
 	return Decision{
 		// 150 «файл в порядке, сейчас откроем канал»: 225 зарезервирован под
 		// ответ на PBSZ/просто состояние канала, а передача ещё не началась.
-		Reply: ReplyByCode(FTPCodeFileStatusOk),
+		Reply: ReplyByCodeAndMsg(FTPCodeFileStatusOk, "Opening "+e.modeName(s)+" mode data connection for file list"),
 		Transfer: &Transfer{
 			Kind:   TransferList,
 			Path:   target,
 			Source: formatList(d),
+		},
+	}
+}
+
+// handleNLST — список имён (§4.1.2). От LIST отличается форматом, а не правами:
+// у LIST структура не определена и её разбирает клиент, у NLST ровно
+// «<имя> CRLF» на запись.
+func (e *defEngine) handleNLST(ctx context.Context, s *Session, args []string) Decision {
+	target := s.Dir
+	if len(args) > 0 {
+		target = s.resolve(args[0])
+	}
+
+	d, err := e.fs.ReadDir(ctx, s.realPath(target))
+	if err != nil {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, target+": directory unavailable"),
+		}
+	}
+
+	return Decision{
+		Reply: ReplyByCodeAndMsg(FTPCodeFileStatusOk, "Opening "+e.modeName(s)+" mode data connection for name list"),
+		Transfer: &Transfer{
+			Kind:   TransferNlst,
+			Path:   target,
+			Source: formatNames(d),
 		},
 	}
 }
@@ -179,7 +219,7 @@ func (e *defEngine) chdir(ctx context.Context, s *Session, arg string) Decision 
 	s.Dir = target
 
 	return Decision{
-		Reply: ReplyByCodeAndMsg(FTPCodeFileActionCompleted, "\""+target+"\" is the current directory"),
+		Reply: ReplyByCodeAndMsg(FTPCodeFileActionCompleted, quotePath(target)+" is the current directory"),
 	}
 }
 
@@ -192,9 +232,69 @@ func (e *defEngine) handlePWD(ctx context.Context, s *Session, args []string) De
 	// §4.2.2 и приложение к §5: 257 отдаётся как `257 "<dir>" <commentary>`,
 	// кавычка внутри имени удваивается. Без ограничительных кавычек клиент,
 	// ищущий конец поля, берёт всю строку и получает путь с хвостом текста.
-	dir := strings.ReplaceAll(s.Dir, "\"", "\"\"")
+	return Decision{
+		Reply: ReplyByCodeAndMsg(FTPCodeDirectoryCreated, quotePath(s.Dir)+" is current directory"),
+	}
+}
+
+// handleMKD создаёт каталог одним уровнем: MkdirAll позволил бы клиенту одним
+// именем прописать всю ветку, а §4.1.2 описывает создание одной директории.
+func (e *defEngine) handleMKD(ctx context.Context, s *Session, args []string) Decision {
+	if len(args) != 1 {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+		}
+	}
+	if !s.CanWrite {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, "permission denied"),
+		}
+	}
+
+	target := s.resolve(args[0])
+	if err := e.fs.Mkdir(ctx, s.realPath(target)); err != nil {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, target+": directory not created"),
+		}
+	}
 
 	return Decision{
-		Reply: ReplyByCodeAndMsg(FTPCodeDirectoryCreated, fmt.Sprintf("\"%s\" is current directory", dir)),
+		Reply: ReplyByCodeAndMsg(FTPCodeDirectoryCreated, quotePath(target)+" created"),
+	}
+}
+
+// handleRMD удаляет каталог, и только каталог: файл удаляет DELE.
+func (e *defEngine) handleRMD(ctx context.Context, s *Session, args []string) Decision {
+	if len(args) != 1 {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+		}
+	}
+	if !s.CanWrite {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, "permission denied"),
+		}
+	}
+
+	target := s.resolve(args[0])
+	real := s.realPath(target)
+
+	info, err := e.fs.Stat(ctx, real)
+	if err != nil || !info.IsDir {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, target+": is not a directory"),
+		}
+	}
+
+	// Непустой каталог отвергает сама ОС: RMD по §4.1.2 законен только над
+	// пустым, и удаление содержимого не должно случиться «по умолчанию».
+	if err := e.fs.Rmdir(ctx, real); err != nil {
+		return Decision{
+			Reply: ReplyByCodeAndMsg(FTPCodeFileUnavailable, target+": directory not removed"),
+		}
+	}
+
+	return Decision{
+		Reply: ReplyByCodeAndMsg(FTPCodeFileActionCompleted, target+" removed"),
 	}
 }

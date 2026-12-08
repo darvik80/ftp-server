@@ -43,7 +43,7 @@
 ## Структура репозитория
 
 ```
-ftp-server-go/     реализация на Go (go 1.27): часть шага 1 и тесты, команды передачи файлов отсутствуют
+ftp-server-go/     реализация на Go (go 1.27): шаг 1 почти целиком и тесты; STAT/REST/STOU нет
 ftp-server-java/   заглушка Java (Spring Boot 4, Maven)
 ftp-server-cpp/    заглушка C++23 (Boost через Conan 2, CMake)
 ftp-server-rust/   заглушка Rust (edition 2024)
@@ -58,7 +58,7 @@ README.md          таблица реализаций и команды сбо�
 
 Python-каркас использует только стандартную библиотеку Python ≥ 3.11. `ftp-server-python/main.py` читает соседний `config.toml` через `tomllib`, применяет `FTP_PORT` / `FTP_ROOT` и печатает область шага 1; сокетов и протокола пока нет. Метаданные находятся в `pyproject.toml`. Выбор сетевой модели и сторонних библиотек отложен до реализации шага 1.
 
-Go-реализация использует viper (конфиг), GORM + `glebarez/sqlite` (учётки) и `x/crypto/argon2` (хэш пароля). `config.json` необязателен: дефолты заданы в `internal/config`, набор ключей показывает `ftp-server-go/config.example.json`, переменные окружения перекрывают файл (`FTP_ADDRESS`, `FTP_PORT`, `FTP_PUBLIC_IP`, `FTP_MAX_SESSIONS`, `FTP_DB_URI`, `FTP_ROOT`, `FTP_LOG_LEVEL`, `FTP_LOG_FILE`, `FTP_LOG_CONSOLE_LEVEL`). Реализована часть шага 1: управляющее соединение, handshake, `LIST`, `PWD`/`CWD`/`CDUP`, `TYPE`/`MODE`/`STRU`, `PORT`/`PASV`; команды передачи файлов отвечают `502`. Тесты — `go test ./internal/...`, цели — `make test`, `make check`. Прогресс по шагам фиксируется в матрице соответствия `docs/kb/requirements.md`, а не в этом файле.
+Go-реализация использует viper (конфиг), GORM + `glebarez/sqlite` (учётки) и `x/crypto/argon2` (хэш пароля). `config.json` необязателен: дефолты заданы в `internal/config`, набор ключей показывает `ftp-server-go/config.example.json`, переменные окружения перекрывают файл (`FTP_TRANSPORT`, `FTP_ADDRESS`, `FTP_PORT`, `FTP_PUBLIC_IP`, `FTP_MAX_SESSIONS`, `FTP_DB_URI`, `FTP_ROOT`, `FTP_LOG_LEVEL`, `FTP_LOG_FILE`, `FTP_LOG_CONSOLE_LEVEL`). Реализована бо́льшая часть шага 1: управляющее соединение, handshake, `RETR`/`STOR`/`APPE`, `LIST`/`NLST`, `DELE`/`MKD`/`RMD`/`RNFR`/`RNTO`, `PWD`/`CWD`/`CDUP`, `TYPE`/`MODE`/`STRU` с переводом конца строки в ASCII, `PORT`/`PASV`, `ABOR`. Канал данных поднимается на команде передачи, а не на `PORT`/`PASV`. Перенос идёт в отдельной goroutine, управляющее соединение читается во время передачи — иначе `ABOR` не дошёл бы; до итога переноса следующая команда не исполняется, кроме самого `ABOR` (§4.1.2). Не реализованы и отвечают `502`: `STAT`, `REST`, `STOU`, `ACCT`, `REIN`, `SMNT`, `MLSD`/`MLST`, `SIZE`/`MDTM`. Управляющий транспорт выбирается значением `server.transport`: `std` (`internal/service/server/std`, стандартная библиотека) и `gnet` (`internal/service/server/gnet`, `panjf2000/gnet/v2`) — оба работают; сборка ответа и снятие Telnet IAC вынесены в `internal/service/protocol`, чтобы транспорты не разошлись в формулировках. Тесты — `go test ./internal/...`, цели — `make test`, `make check`. Прогресс по шагам фиксируется в матрице соответствия `docs/kb/requirements.md`, а не в этом файле.
 
 Задача проекта — одна и та же реализация FTP на пяти языках, чтобы сравнивать язык, а не протокол. Ветвление протокола по языкам не допускается: общий источник истины — `docs/kb/requirements.md`.
 

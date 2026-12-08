@@ -1,13 +1,9 @@
-package server
+package protocol
 
 import (
-	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"ftp-server-go/internal/service/engine"
 )
@@ -16,18 +12,12 @@ type errWriter struct{ err error }
 
 func (w *errWriter) Write(p []byte) (int, error) { return 0, w.err }
 
-func newReplyTester() *server {
-	return &server{logC: slog.New(slog.NewTextHandler(io.Discard, nil))}
-}
-
 // TestReplySingleLine — регресс на лишнее <CRLF> хвостом: каждая строка ответа
 // уже закрыта CRLF, а терминатор «<code> End» нужен только многострочному
 // ответу. Пустую строку клиент читает как начало следующего ответа.
 func TestReplySingleLine(t *testing.T) {
-	s := newReplyTester()
-
 	var b strings.Builder
-	if err := s.reply(&b, engine.ReplyByCode(engine.FTPCodeDataConnectionClosed)); err != nil {
+	if err := WriteReply(&b, engine.ReplyByCode(engine.FTPCodeDataConnectionClosed)); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 
@@ -41,10 +31,8 @@ func TestReplySingleLine(t *testing.T) {
 }
 
 func TestReplySingleLineCustomMessage(t *testing.T) {
-	s := newReplyTester()
-
 	var b strings.Builder
-	if err := s.reply(&b, engine.ReplyByCodeAndMsg(engine.FTPCodeSystemType, "UNIX Type: L8")); err != nil {
+	if err := WriteReply(&b, engine.ReplyByCodeAndMsg(engine.FTPCodeSystemType, "UNIX Type: L8")); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	if b.String() != "215 UNIX Type: L8\r\n" {
@@ -56,12 +44,10 @@ func TestReplySingleLineCustomMessage(t *testing.T) {
 // ровно один ведущий пробел на строке данных, терминатор без дефиса (RFC 959
 // §4.2, RFC 2389 §3.2).
 func TestReplyMultilineWithBody(t *testing.T) {
-	s := newReplyTester()
-
 	r := engine.ReplyByCodeAndMsgAndBody(engine.FTPCodeSystemStatus, "Extensions supported", []string{"UTF8"})
 
 	var b strings.Builder
-	if err := s.reply(&b, r); err != nil {
+	if err := WriteReply(&b, r); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	want := "211-Extensions supported\r\n UTF8\r\n211 End\r\n"
@@ -73,10 +59,8 @@ func TestReplyMultilineWithBody(t *testing.T) {
 // TestReplyBodyWithoutFirstLine — регресс на прежний сборщик: тело есть, а
 // строки сообщения нет, и без дефолтного текста первой строки не было вовсе.
 func TestReplyBodyWithoutFirstLine(t *testing.T) {
-	s := newReplyTester()
-
 	var b strings.Builder
-	if err := s.reply(&b, engine.Reply{Code: engine.FTPCodeSystemStatus, Body: []string{"x"}}); err != nil {
+	if err := WriteReply(&b, engine.Reply{Code: engine.FTPCodeSystemStatus, Body: []string{"x"}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	lines := strings.Split(strings.TrimSuffix(b.String(), "\r\n"), "\r\n")
@@ -95,12 +79,10 @@ func TestReplyBodyWithoutFirstLine(t *testing.T) {
 }
 
 func TestReplyMultipleMessageLines(t *testing.T) {
-	s := newReplyTester()
-
 	r := engine.Reply{Code: engine.FTPCodeHelpMessage, Messages: []string{"The following commands are recognized:", "USER", "PASS"}}
 
 	var b strings.Builder
-	if err := s.reply(&b, r); err != nil {
+	if err := WriteReply(&b, r); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	want := "214-The following commands are recognized:\r\n214-USER\r\n214-PASS\r\n214 End\r\n"
@@ -112,10 +94,8 @@ func TestReplyMultipleMessageLines(t *testing.T) {
 // TestReplyTerminatorHasNoSpaceBeforeEnd — по §4.2 терминатор это
 // «<code><SP><text><CRLF>»; «214End» клиент не разберёт.
 func TestReplyTerminatorForm(t *testing.T) {
-	s := newReplyTester()
-
 	var b strings.Builder
-	if err := s.reply(&b, engine.Reply{Code: engine.FTPCodeCommandCompleted, Messages: []string{"a", "b"}}); err != nil {
+	if err := WriteReply(&b, engine.Reply{Code: engine.FTPCodeCommandCompleted, Messages: []string{"a", "b"}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	if !strings.HasSuffix(b.String(), "200 End\r\n") {
@@ -124,8 +104,6 @@ func TestReplyTerminatorForm(t *testing.T) {
 }
 
 func TestReplyLineEndings(t *testing.T) {
-	s := newReplyTester()
-
 	replies := []engine.Reply{
 		engine.ReplyByCode(engine.FTPCodeCommandCompleted),
 		engine.ReplyByCodeAndMsgAndBody(engine.FTPCodeSystemStatus, "Extensions supported", []string{"UTF8", "MLST"}),
@@ -134,7 +112,7 @@ func TestReplyLineEndings(t *testing.T) {
 
 	for _, r := range replies {
 		var b strings.Builder
-		if err := s.reply(&b, r); err != nil {
+		if err := WriteReply(&b, r); err != nil {
 			t.Fatalf("reply: %v", err)
 		}
 		out := b.String()
@@ -154,31 +132,62 @@ func TestReplyLineEndings(t *testing.T) {
 }
 
 func TestReplyPropagatesWriteError(t *testing.T) {
-	s := newReplyTester()
 	want := errors.New("broken pipe")
 
-	if err := s.reply(&errWriter{err: want}, engine.ReplyByCode(engine.FTPCodeCommandCompleted)); !errors.Is(err, want) {
+	if err := WriteReply(&errWriter{err: want}, engine.ReplyByCode(engine.FTPCodeCommandCompleted)); !errors.Is(err, want) {
 		t.Errorf("reply err = %v, want %v", err, want)
 	}
 }
 
-// TestAcquire держит ограничитель сессий: освобождение по ctx.Done обязательно,
-// иначе остановка процесса зависнет на ждать свободных слотов.
-func TestAcquire(t *testing.T) {
-	guard := make(chan struct{}, 1)
+// TestFormatReplyMatchesWriteReply — транспорт gnet пишет не через io.Writer, а
+// отдаёт байты движку gnet, и оба пути обязаны давать один и тот же поток.
+func TestFormatReplyMatchesWriteReply(t *testing.T) {
+	r := engine.ReplyByCodeAndMsgAndBody(engine.FTPCodeSystemStatus, "Extensions supported", []string{"UTF8"})
 
-	if !acquire(t.Context(), guard) {
-		t.Fatal("первый слот не взят")
+	var b strings.Builder
+	if err := WriteReply(&b, r); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if got, want := string(FormatReply(r)), b.String(); got != want {
+		t.Errorf("FormatReply = %q, want %q", got, want)
+	}
+}
+
+// TestFormatReplySilence — нулевой код означает «не писать в сокет» (ABOR
+// посередине передачи). Строка «0 …» не читается ни в одну таблицу кодов RFC 959,
+// поэтому ответ обязан исчезнуть целиком, а не превратиться в пустую строку.
+func TestFormatReplySilence(t *testing.T) {
+	if b := FormatReply(engine.Reply{}); len(b) != 0 {
+		t.Errorf("пустой Reply дал %q, want никаких байт", b)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if acquire(ctx, guard) {
-		t.Error("второй слот взят при заполненном ограничителе")
+	var buf strings.Builder
+	if err := WriteReply(&buf, engine.Reply{}); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("WriteReply записал %q", buf.String())
+	}
+}
+
+// TestFormatRepliesPair — §4.1.2: прерванную по ABOR передачу сервер закрывает
+// строкой 426 и следом подтверждением 226. Один буфер гарантирует, что между ними
+// не встанет другой ответ.
+func TestFormatRepliesPair(t *testing.T) {
+	got := string(FormatReplies([]engine.Reply{
+		engine.ReplyByCode(engine.FTPCodeConnectionClosed),
+		engine.ReplyByCode(engine.FTPCodeDataConnectionClosed),
+	}))
+	want := "426 Connection closed; transfer aborted.\r\n226 Closing data connection.\r\n"
+	if got != want {
+		t.Errorf("группа ответов = %q, want %q", got, want)
 	}
 
-	<-guard
-	if !acquire(t.Context(), guard) {
-		t.Error("слот не освободился")
+	if b := FormatReplies(nil); len(b) != 0 {
+		t.Errorf("пустая группа дала %q", b)
+	}
+	// Молчание внутри группы не оставляет следов в потоке.
+	if b := FormatReplies([]engine.Reply{{}, engine.ReplyByCode(engine.FTPCodeDataConnectionClosed)}); !strings.HasPrefix(string(b), "226 ") {
+		t.Errorf("нулевой код попал в поток: %q", b)
 	}
 }

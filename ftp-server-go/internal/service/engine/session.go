@@ -4,6 +4,7 @@ import (
 	"net"
 	"path"
 	"strings"
+	"sync"
 )
 
 type AuthState int
@@ -52,6 +53,12 @@ type Session struct {
 	RenameFrom string           // путь после RNFR, пока не пришёл RNTO
 
 	LastCommand string
+
+	// xfer — активная передача. Копия идёт в goroutine транспорта, поток команд
+	// читается параллельно (иначе ABOR не дошёл бы), поэтому поле смотрят из двух
+	// потоков и только под xferMu; nil — передачи нет.
+	xferMu sync.Mutex
+	xfer   *activeTransfer
 }
 
 // resolve превращает аргумент команды в FTP-путь: абсолютный отсчитывается от
@@ -79,6 +86,37 @@ func (s *Session) setListener(ln *net.TCPListener) {
 		_ = s.listener.Close()
 	}
 	s.listener = ln
+}
+
+// beginTransfer занимает слот активной передачи и возвращает его. Вызывается
+// ровно один раз на команду передачи: вторая начнётся не раньше, чем первая
+// отдаст итоговый ответ, — exec ждёт завершения переноса.
+func (s *Session) beginTransfer() *activeTransfer {
+	s.xferMu.Lock()
+	defer s.xferMu.Unlock()
+
+	s.xfer = &activeTransfer{done: make(chan struct{})}
+
+	return s.xfer
+}
+
+// currentTransfer — передача, идущая сейчас, либо nil.
+func (s *Session) currentTransfer() *activeTransfer {
+	s.xferMu.Lock()
+	defer s.xferMu.Unlock()
+
+	return s.xfer
+}
+
+// endTransfer освобождает слот. Освобождается только собственный слот: если его
+// уже заняла другая передача, чужую трогать нельзя.
+func (s *Session) endTransfer(a *activeTransfer) {
+	s.xferMu.Lock()
+	defer s.xferMu.Unlock()
+
+	if s.xfer == a {
+		s.xfer = nil
+	}
 }
 
 // CloseData вызывается по окончании передачи и при разрыве управляющего

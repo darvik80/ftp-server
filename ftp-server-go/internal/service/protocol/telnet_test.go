@@ -1,4 +1,4 @@
-package server
+package protocol
 
 import "testing"
 
@@ -31,8 +31,8 @@ func TestStripTelnetIAC(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if got := stripTelnetIAC(tt.in); got != tt.want {
-			t.Errorf("%s: stripTelnetIAC(%q) = %q, want %q", tt.name, tt.in, got, tt.want)
+		if got := StripTelnetIAC(tt.in); got != tt.want {
+			t.Errorf("%s: StripTelnetIAC(%q) = %q, want %q", tt.name, tt.in, got, tt.want)
 		}
 	}
 }

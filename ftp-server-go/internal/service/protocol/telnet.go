@@ -1,15 +1,15 @@
-package server
+package protocol
 
 import "strings"
 
 // Байты протокола Telnet, которые RFC 854 разрешает в управляющем потоке FTP.
 const (
-	telnetIAC = 0xFF //Escape: следующая команда начинается здесь.
+	telnetIAC = 0xFF // Escape: следующая команда начинается здесь.
 	telnetSB  = 0xFA // Начало подподряда (subnegotiation).
 	telnetSE  = 0xF0 // Конец подподряда.
 )
 
-// stripTelnetIAC вырезает телеНет-команды из строки управляющего соединения.
+// StripTelnetIAC вырезает телеНет-команды из строки управляющего соединения.
 // Делать это обязан транспорт, а не движок: FTP читает NVT ASCII поверх TCP, и
 // телеНет-клиент или прокси вправе вставить IAC в ту же строку, что и команду.
 // Оставленные байты превращают «USER admin» в неизвестную команду.
@@ -19,7 +19,7 @@ const (
 // байта с номером опции, прочие (NOP, GA, IP, …) — два. Оборванный на конце
 // строки IAC отбрасывается: дописывать недостающий байт из следующего кадра
 // нельзя, команды FTP границы кадра не пересекают.
-func stripTelnetIAC(line string) string {
+func StripTelnetIAC(line string) string {
 	// IndexByte, а не ContainsRune: telnetIAC — это байт 0xFF, а rune с таким
 	// значением означает «ÿ» и в UTF-8 встречается в другом месте.
 	if strings.IndexByte(line, telnetIAC) < 0 {

@@ -24,6 +24,9 @@ func TestLoadConfigWithoutFile(t *testing.T) {
 	if cfg.Server.Address != "127.0.0.1" {
 		t.Errorf("Server.Address = %q, want 127.0.0.1", cfg.Server.Address)
 	}
+	if cfg.Server.Transport != TransportStd {
+		t.Errorf("Server.Transport = %q, want %q", cfg.Server.Transport, TransportStd)
+	}
 	if cfg.Logger.Level != "info" || cfg.Logger.ConsoleLevel != "debug" {
 		t.Errorf("Logger = %+v, want level=info console_level=debug", cfg.Logger)
 	}
@@ -45,7 +48,7 @@ func TestLoadConfigWithoutFile(t *testing.T) {
 func TestLoadConfigFileKeys(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, `{
-	  "server": {"public_ip": "203.0.113.7", "idle_timeout": 30, "max_sessions": 4,
+	  "server": {"transport": "gnet", "public_ip": "203.0.113.7", "idle_timeout": 30, "max_sessions": 4,
 	            "passive_from": 50000, "passive_to": 50100, "data_io_timeout": 90},
 	  "logger": {"level": "debug", "console_level": "warn", "file": "log/out.log",
 	            "file_level": "error", "max_size_mb": 25, "max_backups": 5,
@@ -65,6 +68,7 @@ func TestLoadConfigFileKeys(t *testing.T) {
 		want any
 	}{
 		{"server.public_ip", cfg.Server.PublicIp, "203.0.113.7"},
+		{"server.transport", cfg.Server.Transport, "gnet"},
 		{"server.idle_timeout", cfg.Server.IdleTimeout, 30},
 		{"server.max_sessions", cfg.Server.MaxSessions, 4},
 		{"server.passive_from", cfg.Server.PassiveFrom, 50000},
@@ -99,6 +103,7 @@ func TestLoadConfigEnvOverrides(t *testing.T) {
 	t.Setenv("FTP_ROOT", filepath.Join(dir, "from-env"))
 	t.Setenv("FTP_LOG_LEVEL", "trace")
 	t.Setenv("FTP_ADDRESS", "0.0.0.0")
+	t.Setenv("FTP_TRANSPORT", "gnet")
 
 	cfg, err := loadConfig([]string{dir})
 	if err != nil {
@@ -116,6 +121,9 @@ func TestLoadConfigEnvOverrides(t *testing.T) {
 	}
 	if cfg.Server.Address != "0.0.0.0" {
 		t.Errorf("Server.Address = %q, want 0.0.0.0", cfg.Server.Address)
+	}
+	if cfg.Server.Transport != "gnet" {
+		t.Errorf("Server.Transport = %q, want gnet из FTP_TRANSPORT", cfg.Server.Transport)
 	}
 }
 

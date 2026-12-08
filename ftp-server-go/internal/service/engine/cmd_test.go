@@ -324,7 +324,7 @@ func TestExecUnknownCommand(t *testing.T) {
 		}
 	}
 
-	for _, line := range []string{"RETR a.txt", "STOR b", "ACCT x", "MLSD", "ABOR", "REST 100"} {
+	for _, line := range []string{"STOU", "MLSD", "REST 100", "ACCT x", "SIZE a.txt"} {
 		d := e.Exec(ctx, s, line)
 		if d.Reply.Code != FTPCodeCommandNotImplemented {
 			t.Errorf("Exec(%q) code = %d, want 502", line, d.Reply.Code)
@@ -340,7 +340,7 @@ func TestExecUnimplementedNeedsLogin(t *testing.T) {
 	s := newSession(t, e)
 	ctx := t.Context()
 
-	for _, line := range []string{"RETR a.txt", "STOR b", "MKD x", "DELE b"} {
+	for _, line := range []string{"STOU", "MLSD", "ABOR", "REST 100", "SIZE a.txt"} {
 		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeLoginIncorrect)
 	}
 
@@ -365,9 +365,9 @@ func TestExecAuthGate(t *testing.T) {
 	fsys.stats["/x"] = filesystem.FileInfo{IsDir: true}
 	s.Data = &DataEndpoint{Mode: DataActive, Ip: net.ParseIP("127.0.0.1"), Port: 1}
 
-	for _, line := range []string{"LIST /x", "CWD /x", "CDUP", "PWD", "PASV"} {
+	for _, line := range []string{"LIST /x", "CWD /x", "CDUP", "PWD", "PASV", "NLST /x", "RETR x", "STOR b", "APPE b", "DELE b", "MKD new", "RMD x", "RNFR x", "RNTO y"} {
 		wantCode(t, line, e.Exec(ctx, s, line), FTPCodeLoginIncorrect)
-		if fsys.lastRead != "" || fsys.lastStat != "" {
+		if fsys.lastRead != "" || fsys.lastStat != "" || fsys.lastOpenRead != "" || fsys.lastOpenWrite != "" {
 			t.Fatalf("%q дошла до filesystem без входа", line)
 		}
 	}
@@ -547,6 +547,10 @@ func TestExecLIST(t *testing.T) {
 		t.Errorf("строка файла = %q", lines[1])
 	}
 
+	// Листинг прочитан до конца, слот передачи освобождён — как после финального
+	// ответа транспорта. Без этого следующая команда ждала бы завершившейся передачи.
+	d.Transfer.End()
+
 	// Имя каталога с пробелом: путь до filesystem доходит целиком.
 	d = e.Exec(ctx, s, "LIST /a b")
 	wantCode(t, "LIST /a b", d, FTPCodeFileStatusOk)
@@ -648,18 +652,24 @@ func TestCompleteTransferCodes(t *testing.T) {
 
 	tests := []struct {
 		status TransferStatus
-		want   FtpCode
+		want   []FtpCode
 	}{
-		{TransferDone, FTPCodeDataConnectionClosed},
-		{TransferConnFailed, FTPCodeDataConnectionUnavailable},
-		{TransferAborted, FTPCodeConnectionClosed},
-		{TransferLocalError, FTPCodeFileUnavailableLocal},
+		{TransferDone, []FtpCode{FTPCodeDataConnectionClosed}},
+		{TransferConnFailed, []FtpCode{FTPCodeDataConnectionUnavailable}},
+		// Обрыв без ABOR — одно 426: клиенту нечего подтверждать.
+		{TransferAborted, []FtpCode{FTPCodeConnectionClosed}},
+		{TransferLocalError, []FtpCode{FTPCodeFileUnavailableLocal}},
 	}
 
 	for _, tt := range tests {
-		r := e.CompleteTransfer(ctx, s, TransferResult{Status: tt.status})
-		if r.Code != tt.want {
-			t.Errorf("CompleteTransfer(%d) code = %d, want %d", tt.status, r.Code, tt.want)
+		rs := e.CompleteTransfer(ctx, s, TransferResult{Status: tt.status})
+		if len(rs) != len(tt.want) {
+			t.Fatalf("CompleteTransfer(%d) = %d ответа, want %d", tt.status, len(rs), len(tt.want))
+		}
+		for i, r := range rs {
+			if r.Code != tt.want[i] {
+				t.Errorf("CompleteTransfer(%d)[%d] code = %d, want %d", tt.status, i, r.Code, tt.want[i])
+			}
 		}
 	}
 }

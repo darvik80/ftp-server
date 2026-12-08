@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"ftp-server-go/internal/config"
 	"ftp-server-go/internal/log"
+	"ftp-server-go/internal/service"
 	"ftp-server-go/internal/service/engine"
 	"ftp-server-go/internal/service/engine/account"
 	"ftp-server-go/internal/service/engine/filesystem"
-	"ftp-server-go/internal/service/server"
+	"ftp-server-go/internal/service/server/gnet"
+	"ftp-server-go/internal/service/server/std"
 	"ftp-server-go/internal/store"
 	"ftp-server-go/internal/store/repository"
 	"log/slog"
@@ -69,7 +71,10 @@ func run(ctx context.Context) error {
 
 	e := engine.NewDefaultEngine(cfg, acc, fs)
 	e.RegisterCommands()
-	s := server.NewServer(logger, cfg, e)
+	s, err := newTransport(logger, cfg, e)
+	if err != nil {
+		return fmt.Errorf("transport: %w", err)
+	}
 
 	g.Go(func() error {
 		return s.Run(gCtx)
@@ -81,6 +86,26 @@ func run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// newTransport выбирает, как слушать управляющее соединение. Протокол целиком
+// живёт в engine, поэтому ветвление касается только сокетов: обе реализации
+// дают одинаковые ответы RFC 959 и расходятся лишь в способе читать строки.
+func newTransport(logger *slog.Logger, cfg *config.Config, e engine.Engine) (service.Service, error) {
+	name := cfg.Server.Transport
+	if name == "" {
+		name = config.TransportStd
+	}
+
+	switch name {
+	case config.TransportStd:
+		return std.NewServer(logger, cfg, e), nil
+	case config.TransportGnet:
+		return gnet.NewServer(logger, cfg, e), nil
+	default:
+		return nil, fmt.Errorf("unknown transport %q: want %q or %q",
+			name, config.TransportStd, config.TransportGnet)
+	}
 }
 
 func main() {

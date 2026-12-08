@@ -114,3 +114,24 @@ func (e *defEngine) handlePASV(ctx context.Context, s *Session, args []string) D
 		},
 	}
 }
+
+// handleABOR — команда, ради которой управляющий поток читается во время передачи
+// (§4.1.2). Случая два. Передача идёт: прерывается закрытием канала, а команда молчит
+// — сервер обязан отдать «426» и следом «226», и оба ответа пишет поток копии, когда
+// io.Copy выйдет по закрытому сокету. Передачи нет: снимается подготовленный
+// PORT/PASV, и ABOR подтверждается сразу тем же 226.
+func (e *defEngine) handleABOR(ctx context.Context, s *Session, args []string) Decision {
+	if len(args) != 0 {
+		return Decision{
+			Reply: ReplyByCode(FTPCodeSyntaxErrorInParameters),
+		}
+	}
+
+	if e.AbortTransfer(s) {
+		return Decision{}
+	}
+
+	return Decision{
+		Reply: ReplyByCode(FTPCodeDataConnectionClosed),
+	}
+}

@@ -20,7 +20,16 @@ type LoggerConfig struct {
 	Color        string `mapstructure:"color"`
 }
 
+// Транспорт управляющего соединения. Реализации лежат в
+// internal/service/server/<имя>; источник истины по протоколу — engine, поэтому
+// транспорт выбирает только способ работать с сокетами.
+const (
+	TransportStd  = "std"
+	TransportGnet = "gnet"
+)
+
 type ServerConfig struct {
+	Transport   string `mapstructure:"transport"`
 	PublicIp    string `mapstructure:"public_ip"`
 	Address     string `mapstructure:"address"`
 	Port        int    `mapstructure:"port"`
@@ -71,6 +80,7 @@ type Config struct {
 var envOverrides = map[string]string{
 	"server.address":       "FTP_ADDRESS",
 	"server.port":          "FTP_PORT",
+	"server.transport":     "FTP_TRANSPORT",
 	"server.public_ip":     "FTP_PUBLIC_IP",
 	"server.max_sessions":  "FTP_MAX_SESSIONS",
 	"database.uri":         "FTP_DB_URI",
@@ -82,6 +92,7 @@ var envOverrides = map[string]string{
 
 func setDefaults(v *viper.Viper) {
 	// FTP Server
+	v.SetDefault("server.transport", TransportStd)
 	v.SetDefault("server.public_ip", "")
 	v.SetDefault("server.address", "127.0.0.1")
 	v.SetDefault("server.port", 2121)

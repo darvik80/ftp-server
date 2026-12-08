@@ -182,3 +182,37 @@ func TestExecPASVNeedsIPv4(t *testing.T) {
 		t.Error("отказ оставил endpoint или сокет")
 	}
 }
+
+// TestExecABORIdle — §4.1.2, случай «передачи нет»: ABOR снимает подготовленный
+// канал данных и подтверждается 226 сам. Сокет обязан закрыться: иначе ушедший
+// клиент оставит сервер слушающим.
+func TestExecABORIdle(t *testing.T) {
+	e, _, _ := newTestEngine(t)
+	s := newSession(t, e)
+	ctx := t.Context()
+	mustLogin(t, e, s, "ivan", "se cret")
+
+	wantCode(t, "PASV", e.Exec(ctx, s, "PASV"), FTPCodePassiveMode)
+	ln := s.listener
+	if ln == nil {
+		t.Fatal("нет listener после PASV")
+	}
+
+	wantCode(t, "ABOR", e.Exec(ctx, s, "ABOR"), FTPCodeDataConnectionClosed)
+	if s.Data != nil {
+		t.Errorf("Data = %+v после ABOR, want nil", s.Data)
+	}
+	if s.listener != nil {
+		t.Error("пассивный сокет пережил ABOR")
+	}
+	if c, err := ln.Accept(); err == nil {
+		_ = c.Close()
+		t.Error("listener закрыт, но принимает соединения")
+	}
+
+	// ABOR не принимает параметров (§4.1.2 — команда без аргумента).
+	wantCode(t, "ABOR x", e.Exec(ctx, s, "ABOR x"), FTPCodeSyntaxErrorInParameters)
+
+	// Канала уже нет: повторный ABOR всё равно подтверждается, а не отказывает.
+	wantCode(t, "ABOR без канала", e.Exec(ctx, s, "ABOR"), FTPCodeDataConnectionClosed)
+}
